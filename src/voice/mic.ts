@@ -1,0 +1,158 @@
+// Microphone capture + energy VAD. The mic stream exists only while listening; close() releases it fully.
+const RATE = 16000;
+
+export interface VoiceCallbacks {
+  onSpeechStart?: () => void;
+  onUtterance: (wav: Uint8Array, seconds: number) => void;
+  onLevel?: (level: number) => void;
+  onOpenChange?: (open: boolean) => void;
+}
+
+export class VoiceInput {
+  private ctx: AudioContext | null = null;
+  private stream: MediaStream | null = null;
+  private node: AudioWorkletNode | null = null;
+  private frames: Float32Array[] = [];
+  private preroll: Float32Array[] = [];
+  private speaking = false;
+  private above = 0;
+  private below = 0;
+  private noise = 0.004;
+  private mode: "off" | "ptt" | "vad" = "off";
+  sensitivity = 0.5;
+  /** Raised while the assistant itself is talking, to avoid hearing itself. */
+  echoGuard = false;
+
+  constructor(private cb: VoiceCallbacks) {}
+
+  get isOpen() {
+    return !!this.stream;
+  }
+
+  private async open() {
+    if (this.stream) return;
+    this.stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    this.ctx = new AudioContext({ sampleRate: RATE, latencyHint: "interactive" });
+    await this.ctx.audioWorklet.addModule("/vad-worklet.js");
+    const src = this.ctx.createMediaStreamSource(this.stream);
+    this.node = new AudioWorkletNode(this.ctx, "frame-processor");
+    this.node.port.onmessage = (e) => this.onFrame(e.data.frame as Float32Array, e.data.rms as number);
+    src.connect(this.node);
+    this.cb.onOpenChange?.(true);
+  }
+
+  /** Stops the stream and the audio graph so the OS mic indicator turns off. */
+  async close() {
+    this.mode = "off";
+    this.node?.port.close();
+    this.node?.disconnect();
+    this.stream?.getTracks().forEach((t) => t.stop());
+    await this.ctx?.close().catch(() => {});
+    this.node = null;
+    this.stream = null;
+    this.ctx = null;
+    this.frames = [];
+    this.preroll = [];
+    this.speaking = false;
+    this.cb.onLevel?.(0);
+    this.cb.onOpenChange?.(false);
+  }
+
+  async startPushToTalk() {
+    await this.open();
+    this.mode = "ptt";
+    this.frames = [...this.preroll];
+    this.speaking = true;
+    this.cb.onSpeechStart?.();
+  }
+
+  /** Ends a push-to-talk utterance. Keeps the mic open if hands-free is enabled. */
+  async stopPushToTalk(keepOpen: boolean) {
+    if (this.mode !== "ptt") return;
+    this.finish();
+    if (keepOpen) this.mode = "vad";
+    else await this.close();
+  }
+
+  async startHandsFree() {
+    await this.open();
+    this.mode = "vad";
+  }
+
+  private threshold() {
+    const s = Math.min(1, Math.max(0, this.sensitivity));
+    let t = Math.max(this.noise * (2.2 + (1 - s) * 3), 0.006 + (1 - s) * 0.012);
+    if (this.echoGuard) t *= 2.5;
+    return t;
+  }
+
+  private onFrame(frame: Float32Array, rms: number) {
+    this.cb.onLevel?.(Math.min(1, rms * 12));
+    if (this.mode === "ptt") {
+      this.frames.push(frame);
+      if (this.frames.length > 600) this.finish(); // 60 s cap
+      return;
+    }
+    if (this.mode !== "vad") return;
+    const th = this.threshold();
+    if (!this.speaking) {
+      if (rms < th) this.noise = this.noise * 0.95 + rms * 0.05;
+      this.preroll.push(frame);
+      if (this.preroll.length > 3) this.preroll.shift();
+      this.above = rms > th ? this.above + 1 : 0;
+      if (this.above >= 2) {
+        this.speaking = true;
+        this.below = 0;
+        this.frames = [...this.preroll];
+        this.cb.onSpeechStart?.();
+      }
+    } else {
+      this.frames.push(frame);
+      this.below = rms < th * 0.7 ? this.below + 1 : 0;
+      if (this.below >= 8 || this.frames.length > 300) this.finish();
+    }
+  }
+
+  private finish() {
+    const frames = this.frames;
+    this.frames = [];
+    this.speaking = false;
+    this.above = 0;
+    this.below = 0;
+    const n = frames.reduce((a, f) => a + f.length, 0);
+    if (n < RATE * 0.35) return; // too short to be speech
+    const pcm = new Float32Array(n);
+    let o = 0;
+    for (const f of frames) {
+      pcm.set(f, o);
+      o += f.length;
+    }
+    this.cb.onUtterance(encodeWav(pcm, RATE), n / RATE);
+  }
+}
+
+export function encodeWav(samples: Float32Array, rate: number): Uint8Array {
+  const buf = new ArrayBuffer(44 + samples.length * 2);
+  const v = new DataView(buf);
+  const w = (o: number, s: string) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, "RIFF");
+  v.setUint32(4, 36 + samples.length * 2, true);
+  w(8, "WAVE");
+  w(12, "fmt ");
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true);
+  v.setUint32(28, rate * 2, true);
+  v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true);
+  w(36, "data");
+  v.setUint32(40, samples.length * 2, true);
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  return new Uint8Array(buf);
+}

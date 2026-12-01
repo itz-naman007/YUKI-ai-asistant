@@ -1,0 +1,487 @@
+//! The IPC surface exposed to the UI.
+use crate::llm::{self, context};
+use crate::{automation, db, engines, materials, screen, secrets, settings::Settings, AppState};
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+use tauri::ipc::{Channel, InvokeBody, Request, Response};
+use tauri::{AppHandle, Emitter, State};
+
+type R<T> = Result<T, String>;
+fn e<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+// ---------------- settings / secrets ----------------
+#[tauri::command]
+pub fn get_settings(state: State<AppState>) -> R<Settings> {
+    Ok(Settings::load(&state.db.lock().unwrap()))
+}
+
+#[tauri::command]
+pub fn save_settings(state: State<AppState>, settings: Settings) -> R<()> {
+    let json = serde_json::to_string(&settings).map_err(e)?;
+    db::set_setting(&state.db.lock().unwrap(), "settings", &json).map_err(e)
+}
+
+#[tauri::command]
+pub fn set_api_key(provider: String, key: String) -> R<()> {
+    secrets::set(&provider, key.trim()).map_err(e)
+}
+
+#[tauri::command]
+pub fn has_api_key(provider: String) -> bool {
+    secrets::get(&provider).is_some()
+}
+
+// ---------------- engines ----------------
+#[tauri::command]
+pub fn engines_status(state: State<AppState>) -> engines::EnginesStatus {
+    let s = Settings::load(&state.db.lock().unwrap());
+    engines::status(&state.data_dir, &s.stt_model, &s.piper_voice)
+}
+
+#[tauri::command]
+pub async fn engines_install(state: State<'_, AppState>, component: String, on_event: Channel<engines::DownloadEvent>) -> R<()> {
+    match engines::install(&state.http, &state.data_dir, &component, &on_event).await {
+        Ok(()) => {
+            let _ = on_event.send(engines::DownloadEvent::Done);
+            Ok(())
+        }
+        Err(err) => {
+            let _ = on_event.send(engines::DownloadEvent::Error { message: err.to_string() });
+            Err(e(err))
+        }
+    }
+}
+
+// ---------------- voice ----------------
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SttResult {
+    text: String,
+    ms: u128,
+}
+
+#[tauri::command]
+pub async fn stt_transcribe(state: State<'_, AppState>, request: Request<'_>) -> R<SttResult> {
+    let InvokeBody::Raw(wav) = request.body() else { return Err("expected raw WAV bytes".into()) };
+    let s = Settings::load(&state.db.lock().unwrap());
+    let t = crate::stt::transcribe(&state.data_dir, &s.stt_model, s.stt_threads, wav).await.map_err(e)?;
+    Ok(SttResult { text: t.text, ms: t.ms })
+}
+
+#[tauri::command]
+pub async fn tts_speak(state: State<'_, AppState>, text: String) -> R<Response> {
+    let s = Settings::load(&state.db.lock().unwrap());
+    let wav = state.tts.synth(&state.data_dir, &s.piper_voice, s.speech_rate, &text).await.map_err(e)?;
+    Ok(Response::new(wav))
+}
+
+#[tauri::command]
+pub async fn tts_warmup(state: State<'_, AppState>) -> R<()> {
+    let s = Settings::load(&state.db.lock().unwrap());
+    if s.tts_engine == "piper" {
+        state.tts.warmup(&state.data_dir, &s.piper_voice, s.speech_rate).await.map_err(e)?;
+    }
+    Ok(())
+}
+
+// ---------------- LLM chat ----------------
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatArgs {
+    session_id: i64,
+    text: String,
+    mode: String,
+    #[serde(default)]
+    display_text: Option<String>,
+    #[serde(default)]
+    screen_text: Option<String>,
+    #[serde(default)]
+    screen_kind: Option<String>,
+    #[serde(default)]
+    use_image: bool,
+    #[serde(default)]
+    use_large: bool,
+    #[serde(default)]
+    source: String,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "event")]
+pub enum ChatEvent {
+    Token { text: String },
+    Done { full: String, model: String, cached: bool, prompt_tokens: i64, completion_tokens: i64, ms: u128, notes_used: usize },
+    Error { message: String },
+}
+
+fn heavy_request(a: &ChatArgs) -> bool {
+    let t = a.text.to_lowercase();
+    a.mode == "problem"
+        || a.screen_text.as_ref().map(|s| s.len() > 2500).unwrap_or(false)
+        || ["in detail", "step by step", "prove", "derive", "complex", "deep dive"].iter().any(|k| t.contains(k))
+}
+
+#[tauri::command]
+pub async fn chat_send(state: State<'_, AppState>, args: ChatArgs, on_event: Channel<ChatEvent>) -> R<()> {
+    let t0 = Instant::now();
+    let gen = state.llm_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let s = Settings::load(&state.db.lock().unwrap());
+
+    // History before this turn, then store the user's turn.
+    let (history, notes) = {
+        let c = state.db.lock().unwrap();
+        let h = db::messages(&c, args.session_id, (s.history_turns as i64 * 2 + 20).max(10)).map_err(e)?;
+        let display = args.display_text.clone().unwrap_or_else(|| args.text.clone());
+        db::add_message(&c, args.session_id, "user", &display, &args.mode, &args.source).map_err(e)?;
+        let notes: Vec<String> = materials::search(&c, &args.text, 3)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|h| h.score > 1.0)
+            .map(|h| format!("({}) {}", h.material, h.content))
+            .collect();
+        (h, notes)
+    };
+
+    if s.llm_provider == "off" {
+        let msg = "The AI model is turned off. I can still handle commands, maths, note search and screen reading. Turn on a model in Settings → AI for explanations.";
+        let _ = on_event.send(ChatEvent::Error { message: msg.into() });
+        return Ok(());
+    }
+
+    let image = if args.use_image && s.allow_images {
+        let cap = state.last_capture.lock().unwrap();
+        cap.as_ref().and_then(|img| screen::jpeg_b64(img, 1280, 70).ok())
+    } else {
+        None
+    };
+    let model = if image.is_some() && !s.model_vision.is_empty() {
+        s.model_vision.clone()
+    } else if args.use_large || (s.auto_escalate && heavy_request(&args)) {
+        s.model_large.clone()
+    } else {
+        s.model_small.clone()
+    };
+
+    let built = context::build(&context::Inputs {
+        mode: &args.mode,
+        level: &s.level,
+        history: &history,
+        user_text: &args.text,
+        screen: args.screen_text.as_deref(),
+        screen_kind: args.screen_kind.as_deref(),
+        notes: &notes,
+        budget: s.context_budget as usize,
+        max_turns: s.history_turns as usize,
+    });
+
+    // Response cache (only for questions that don't depend on earlier turns).
+    let cacheable = s.cache_enabled && image.is_none() && context::is_standalone(&args.text, args.screen_text.is_some());
+    let key = context::fnv(&[
+        &s.llm_provider,
+        &model,
+        &args.mode,
+        &s.level,
+        &context::normalize(&args.text),
+        args.screen_text.as_deref().unwrap_or(""),
+        &notes.join("|"),
+    ]);
+    if cacheable {
+        let hit = db::cache_get(&state.db.lock().unwrap(), &key).ok().flatten();
+        if let Some(full) = hit {
+            let _ = on_event.send(ChatEvent::Token { text: full.clone() });
+            let c = state.db.lock().unwrap();
+            let _ = db::add_message(&c, args.session_id, "assistant", &full, &args.mode, "cache");
+            let _ = db::usage_add(&c, "cache", &model, 0, 0);
+            let _ = on_event.send(ChatEvent::Done {
+                full, model, cached: true, prompt_tokens: 0, completion_tokens: 0, ms: t0.elapsed().as_millis(), notes_used: notes.len(),
+            });
+            return Ok(());
+        }
+    }
+
+    let base_url = match s.llm_provider.as_str() {
+        "ollama" => s.ollama_url.clone(),
+        "openai" => s.openai_url.clone(),
+        _ => String::new(),
+    };
+    let req = llm::LlmRequest {
+        provider: s.llm_provider.clone(),
+        base_url,
+        api_key: secrets::get(&s.llm_provider),
+        model: model.clone(),
+        system: built.system,
+        messages: built.messages,
+        temperature: s.temperature,
+        max_tokens: s.max_tokens,
+        image_jpeg_b64: image,
+    };
+    let mut full = String::new();
+    let res = llm::stream(
+        &state.http,
+        req,
+        |t| {
+            full.push_str(t);
+            let _ = on_event.send(ChatEvent::Token { text: t.to_string() });
+        },
+        || state.llm_gen.load(Ordering::SeqCst) != gen,
+    )
+    .await;
+    match res {
+        Ok(mut u) => {
+            if u.prompt == 0 {
+                u.prompt = built.prompt_tokens_est as i64;
+            }
+            if u.completion == 0 {
+                u.completion = context::estimate_tokens(&full) as i64;
+            }
+            let interrupted = state.llm_gen.load(Ordering::SeqCst) != gen;
+            {
+                let c = state.db.lock().unwrap();
+                if !full.trim().is_empty() {
+                    let stored = if interrupted { format!("{full} …(interrupted)") } else { full.clone() };
+                    let _ = db::add_message(&c, args.session_id, "assistant", &stored, &args.mode, &s.llm_provider);
+                }
+                let _ = db::usage_add(&c, &s.llm_provider, &model, u.prompt, u.completion);
+                if cacheable && !interrupted && full.len() > 20 {
+                    let _ = db::cache_put(&c, &key, &full, &model);
+                }
+            }
+            let _ = on_event.send(ChatEvent::Done {
+                full, model, cached: false, prompt_tokens: u.prompt, completion_tokens: u.completion, ms: t0.elapsed().as_millis(),
+                notes_used: notes.len(),
+            });
+        }
+        Err(err) => {
+            let _ = on_event.send(ChatEvent::Error { message: err.to_string() });
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn chat_cancel(state: State<AppState>) {
+    state.llm_gen.fetch_add(1, Ordering::SeqCst);
+}
+
+#[tauri::command]
+pub async fn llm_models(state: State<'_, AppState>, provider: String, base_url: String) -> R<Vec<String>> {
+    llm::list_models(&state.http, &provider, &base_url, secrets::get(&provider)).await.map_err(e)
+}
+
+// ---------------- history / usage ----------------
+#[tauri::command]
+pub fn history_get(state: State<AppState>, session_id: i64) -> R<Vec<db::Message>> {
+    db::messages(&state.db.lock().unwrap(), session_id, 200).map_err(e)
+}
+#[tauri::command]
+pub fn history_latest_session(state: State<AppState>) -> R<i64> {
+    db::latest_session(&state.db.lock().unwrap()).map_err(e)
+}
+#[tauri::command]
+pub fn history_add(state: State<AppState>, session_id: i64, role: String, content: String, mode: String, source: String) -> R<i64> {
+    let c = state.db.lock().unwrap();
+    if role == "assistant" && source == "local" {
+        let _ = db::usage_add(&c, "local", "rules", 0, 0);
+    }
+    db::add_message(&c, session_id, &role, &content, &mode, &source).map_err(e)
+}
+#[tauri::command]
+pub fn history_clear(state: State<AppState>, session_id: i64) -> R<()> {
+    db::clear_session(&state.db.lock().unwrap(), session_id).map_err(e)
+}
+#[tauri::command]
+pub fn history_delete_all(state: State<AppState>) -> R<()> {
+    db::delete_all_history(&state.db.lock().unwrap()).map_err(e)
+}
+#[tauri::command]
+pub fn cache_clear(state: State<AppState>) -> R<()> {
+    db::cache_clear(&state.db.lock().unwrap()).map_err(e)
+}
+#[tauri::command]
+pub fn usage_get(state: State<AppState>) -> R<Vec<db::UsageRow>> {
+    db::usage_rows(&state.db.lock().unwrap()).map_err(e)
+}
+
+// ---------------- screen ----------------
+#[tauri::command]
+pub async fn screen_sources() -> R<Vec<screen::Source>> {
+    tauri::async_runtime::spawn_blocking(screen::list).await.map_err(e)?.map_err(e)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureResult {
+    text: String,
+    width: u32,
+    height: u32,
+    thumb: String,
+    ms_capture: u128,
+    ms_ocr: u128,
+}
+
+#[tauri::command]
+pub async fn screen_capture(state: State<'_, AppState>, source: screen::SourceRef, thumb: bool) -> R<CaptureResult> {
+    let (img, text, msc, mso) = tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<_> {
+        let t0 = Instant::now();
+        let img = screen::capture(&source)?;
+        let msc = t0.elapsed().as_millis();
+        let t1 = Instant::now();
+        let text = crate::ocr::recognize(&img)?;
+        Ok((img, text, msc, t1.elapsed().as_millis()))
+    })
+    .await
+    .map_err(e)?
+    .map_err(e)?;
+    let thumb_b64 = if thumb { screen::jpeg_b64(&img, 480, 60).unwrap_or_default() } else { String::new() };
+    let (width, height) = img.dimensions();
+    *state.last_capture.lock().unwrap() = Some(img);
+    Ok(CaptureResult { text, width, height, thumb: thumb_b64, ms_capture: msc, ms_ocr: mso })
+}
+
+#[tauri::command]
+pub fn screen_release(state: State<AppState>) {
+    *state.last_capture.lock().unwrap() = None;
+}
+
+// ---------------- automation ----------------
+#[derive(Serialize)]
+pub struct Target {
+    hwnd: isize,
+    title: String,
+}
+
+/// The window the student was using before Lumi; shown in the typing confirmation.
+#[tauri::command]
+pub fn typing_target() -> Option<Target> {
+    crate::focus::last_target().map(|(hwnd, title)| Target { hwnd, title })
+}
+
+/// Types/pastes into exactly `target`. Nothing is sent unless that window is confirmed to have focus.
+#[tauri::command]
+pub async fn automation_run(state: State<'_, AppState>, action: String, text: String, target: isize) -> R<usize> {
+    state.abort.store(false, Ordering::SeqCst);
+    let abort = state.abort.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if !crate::focus::activate(target) {
+            return Err(anyhow::anyhow!(
+                "couldn't bring “{}” to the front, so nothing was typed. Click into it and try again.",
+                crate::focus::title(target)
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        match action.as_str() {
+            "type" => automation::type_text(&text, &abort, target),
+            "paste" => automation::paste_text(&text, &abort, target),
+            _ => Err(anyhow::anyhow!("unknown action")),
+        }
+    })
+    .await
+    .map_err(e)?
+    .map_err(e)
+}
+
+#[tauri::command]
+pub async fn automation_scroll(amount: i32, target: isize) -> R<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !crate::focus::activate(target) {
+            return Err(anyhow::anyhow!("couldn't focus “{}”", crate::focus::title(target)));
+        }
+        automation::scroll(amount)
+    })
+    .await
+    .map_err(e)?
+    .map_err(e)
+}
+
+#[tauri::command]
+pub fn clipboard_copy(text: String) -> R<()> {
+    automation::copy(&text).map_err(e)
+}
+#[tauri::command]
+pub fn clipboard_read() -> R<String> {
+    automation::read_clipboard().map_err(e)
+}
+
+#[tauri::command]
+pub fn emergency_stop(app: AppHandle) {
+    crate::trigger_stop(&app);
+}
+
+// ---------------- study ----------------
+#[tauri::command]
+pub fn cards_add(state: State<AppState>, deck: String, cards: Vec<(String, String)>) -> R<usize> {
+    db::cards_add(&state.db.lock().unwrap(), &deck, &cards).map_err(e)
+}
+#[tauri::command]
+pub fn cards_due(state: State<AppState>, limit: i64) -> R<Vec<db::Card>> {
+    db::cards_due(&state.db.lock().unwrap(), limit).map_err(e)
+}
+#[tauri::command]
+pub fn cards_all(state: State<AppState>) -> R<Vec<db::Card>> {
+    db::cards_all(&state.db.lock().unwrap()).map_err(e)
+}
+#[tauri::command]
+pub fn card_review(state: State<AppState>, id: i64, correct: bool) -> R<()> {
+    db::card_review(&state.db.lock().unwrap(), id, correct).map_err(e)
+}
+#[tauri::command]
+pub fn card_delete(state: State<AppState>, id: i64) -> R<()> {
+    db::card_delete(&state.db.lock().unwrap(), id).map_err(e)
+}
+
+#[tauri::command]
+pub async fn materials_import(state: State<'_, AppState>, paths: Vec<String>) -> R<Vec<String>> {
+    let mut out = Vec::new();
+    for p in paths {
+        let path = std::path::PathBuf::from(&p);
+        let r = {
+            let mut c = state.db.lock().unwrap();
+            materials::import(&mut c, &path)
+        };
+        let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or(p);
+        out.push(match r {
+            Ok((_, n)) => format!("{name}: {n} sections indexed"),
+            Err(err) => format!("{name}: {err}"),
+        });
+    }
+    Ok(out)
+}
+#[tauri::command]
+pub fn materials_list(state: State<AppState>) -> R<Vec<materials::Material>> {
+    materials::list(&state.db.lock().unwrap()).map_err(e)
+}
+#[tauri::command]
+pub fn materials_remove(state: State<AppState>, id: i64) -> R<()> {
+    materials::remove(&state.db.lock().unwrap(), id).map_err(e)
+}
+#[tauri::command]
+pub fn materials_search(state: State<AppState>, query: String) -> R<Vec<materials::Hit>> {
+    materials::search(&state.db.lock().unwrap(), &query, 5).map_err(e)
+}
+
+/// Reads a user-chosen avatar file (.glb/.gltf only).
+#[tauri::command]
+pub fn read_avatar_file(path: String) -> R<Response> {
+    let p = std::path::Path::new(&path);
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    if ext != "glb" {
+        return Err("Only .glb avatar files are supported".into());
+    }
+    let bytes = std::fs::read(p).map_err(e)?;
+    if bytes.len() > 30 * 1024 * 1024 {
+        return Err("Avatar file too large (max 30 MB)".into());
+    }
+    Ok(Response::new(bytes))
+}
+
+#[tauri::command]
+pub fn emit_ready(app: AppHandle) {
+    let _ = app.emit("backend-ready", true);
+}
+
+#[tauri::command]
+pub fn hotkeys() -> (String, String) {
+    crate::HOTKEYS.lock().unwrap().clone()
+}
