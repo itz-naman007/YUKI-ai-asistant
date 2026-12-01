@@ -7,6 +7,16 @@ type Engine = "piper" | "system" | "off";
 export class Speaker {
   engine: Engine = "piper";
   rate = 1;
+  hindiVoice = "hi_IN-priyamvada-medium";
+  private gain: GainNode | null = null;
+  private vol = 0.9;
+  set volume(v: number) {
+    this.vol = Math.max(0, Math.min(1, v));
+    if (this.gain) this.gain.gain.value = this.vol;
+  }
+  get volume() {
+    return this.vol;
+  }
   private ctx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
   private data = new Float32Array(256);
@@ -24,7 +34,11 @@ export class Speaker {
       this.ctx = new AudioContext({ latencyHint: "interactive" });
       this.analyser = this.ctx.createAnalyser();
       this.analyser.fftSize = 512;
-      this.analyser.connect(this.ctx.destination);
+      // analyser sees the full-level signal (lip sync works at any volume); gain sets loudness
+      this.gain = this.ctx.createGain();
+      this.gain.gain.value = this.vol;
+      this.analyser.connect(this.gain);
+      this.gain.connect(this.ctx.destination);
     }
     return this.ctx;
   }
@@ -39,7 +53,7 @@ export class Speaker {
     if (this.engine === "piper" && !this.piperFailed) {
       this.queue.push(
         api
-          .ttsSpeak(text)
+          .ttsSpeak(text, /[\u0900-\u097F]/.test(text) ? this.hindiVoice : undefined)
           .then((buf) => (gen === this.gen ? this.audio().decodeAudioData(buf) : null))
           .catch((e) => {
             const msg = String(e);
@@ -103,11 +117,15 @@ export class Speaker {
       if (!("speechSynthesis" in window)) return resolve();
       const u = new SpeechSynthesisUtterance(text);
       u.rate = this.rate;
+      u.volume = this.vol;
+      if (/[\u0900-\u097F]/.test(text)) u.lang = "hi-IN";
       const voices = speechSynthesis.getVoices();
-      const v =
-        voices.find((v) => /natural|online/i.test(v.name) && v.lang.startsWith("en")) ||
-        voices.find((v) => /zira|aria|jenny|female/i.test(v.name)) ||
-        voices.find((v) => v.lang.startsWith("en"));
+      // Prefer a female Windows voice (Zira/Aria/Jenny/Heera/Kalpana…).
+      const hindi = /[\u0900-\u097F]/.test(text);
+      const v = hindi
+        ? voices.find((v) => v.lang.startsWith("hi")) || voices.find((v) => /heera|kalpana/i.test(v.name))
+        : voices.find((v) => /aria|jenny|zira|female|hazel|susan|heera/i.test(v.name) && v.lang.startsWith("en")) ||
+          voices.find((v) => v.lang.startsWith("en"));
       if (v) u.voice = v;
       this.systemSpeaking = true;
       u.onend = u.onerror = () => {
@@ -150,3 +168,8 @@ export class Speaker {
 }
 
 export const speaker = new Speaker();
+
+export const VOICE_SAMPLES: Record<string, string> = {
+  en: "Hi! I'm Lumi, your study buddy. Shall we start with something fun, like recursion?",
+  hi: "नमस्ते! मैं लूमी हूँ। चलो आज साथ में पढ़ाई करते हैं।",
+};

@@ -1,5 +1,6 @@
 mod automation;
 mod commands;
+mod companion;
 mod db;
 mod engines;
 mod focus;
@@ -16,6 +17,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
@@ -42,6 +45,50 @@ pub fn trigger_stop(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
     }
+}
+
+pub fn toggle_visible(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        if w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false) {
+            let _ = w.hide();
+        } else {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+    }
+}
+
+fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "toggle", "Show / hide Lumi", true, None::<&str>)?;
+    let ct = MenuItem::with_id(app, "clickthrough", "Toggle click-through", true, None::<&str>)?;
+    let reset = MenuItem::with_id(app, "reset", "Reset position", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Lumi", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &ct, &reset, &quit])?;
+    let mut b = TrayIconBuilder::with_id("lumi").tooltip("Lumi").menu(&menu).show_menu_on_left_click(false);
+    if let Some(icon) = app.default_window_icon() {
+        b = b.icon(icon.clone());
+    }
+    b.on_menu_event(|app, ev| match ev.id.as_ref() {
+        "toggle" => toggle_visible(app),
+        "clickthrough" => {
+            if let Some(c) = app.try_state::<companion::Companion>() {
+                let v = !c.click_through.load(Ordering::SeqCst);
+                c.click_through.store(v, Ordering::SeqCst);
+                let _ = app.emit("click-through-changed", v);
+            }
+        }
+        "reset" => commands::reset_position(app.clone()),
+        "quit" => app.exit(0),
+        _ => {}
+    })
+    .on_tray_icon_event(|tray, ev| {
+        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
+            toggle_visible(tray.app_handle());
+        }
+    })
+    .build(app)?;
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -77,6 +124,9 @@ pub fn run() {
             if !s.save_history {
                 let _ = conn.execute("DELETE FROM messages", []);
             }
+            let saved_pos = db::get_setting(&conn, "window_pos").ok().flatten();
+            let click_through = s.click_through;
+            let on_top = s.always_on_top;
             let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(5)).build()?;
             app.manage(AppState {
                 db: Mutex::new(conn),
@@ -103,6 +153,16 @@ pub fn run() {
             *HOTKEYS.lock().unwrap() = (ptt_label, stop_label.to_string());
 
             focus::install();
+            app.manage(companion::Companion::new(click_through));
+            if let Some(w) = app.get_webview_window("main") {
+                companion::restore_position(&w, saved_pos);
+                let _ = w.set_always_on_top(on_top);
+                let _ = w.show();
+                if let Ok(h) = w.hwnd() {
+                    companion::start(app.handle().clone(), h.0 as isize);
+                }
+            }
+            build_tray(app)?;
             // Keep Lumi out of its own screenshots (LUMI_ALLOW_CAPTURE=1 disables this for UI testing).
             if std::env::var("LUMI_ALLOW_CAPTURE").is_err() {
                 if let Some(w) = app.get_webview_window("main") {
@@ -172,6 +232,10 @@ pub fn run() {
             commands::emit_ready,
             commands::hotkeys,
             commands::typing_target,
+            commands::voices_installed,
+            commands::set_hit_regions,
+            commands::set_click_through,
+            commands::reset_position,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Lumi");

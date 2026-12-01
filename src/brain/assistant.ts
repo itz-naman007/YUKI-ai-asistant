@@ -1,6 +1,7 @@
 // The orchestrator: routes every input through local layers first, and only then the LLM.
 import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import { getCurrentWindow, LogicalSize, LogicalPosition } from "@tauri-apps/api/window";
+import type { Expression } from "../avatar/anime/characters";
 import { api, type ScreenSource, type Settings } from "../lib/ipc";
 import { useStore, type UiMessage } from "../app/store";
 import { route, parseFlashcards, type Command, type Route } from "./router";
@@ -23,11 +24,13 @@ export const voice = new VoiceInput({
     S().set({ status: "listening" });
     void api.ttsWarmup().catch(() => {});
   },
-  onUtterance: async (wav) => {
+  onUtterance: async (wav, _seconds, pushToTalk) => {
     S().set({ status: "transcribing" });
     try {
       const r = await api.sttTranscribe(wav);
-      if (!r.text.trim()) {
+      const hf = !pushToTalk;
+      const addressed = mentionsLumi(r.text) || Date.now() < conversationUntil;
+      if (!r.text.trim() || (hf && isLikelyNoise(r.text)) || (hf && S().settings?.wakeWord && !addressed)) {
         S().set({ status: "idle" });
         return;
       }
@@ -46,6 +49,24 @@ export const voice = new VoiceInput({
   },
   onOpenChange: (open) => S().set({ micOpen: open }),
 });
+
+/** Whisper spells the name a few ways. */
+export function mentionsLumi(text: string): boolean {
+  return /\b(hey |hi |ok |okay )?(lu+mi+e?|loo+mi+e?|lumee|loomy|lumy|lummy|lumi's)\b/i.test(text);
+}
+/** After she answers, follow-ups within this window don't need her name. */
+let conversationUntil = 0;
+export function extendConversation(ms = 20000) {
+  conversationUntil = Date.now() + ms;
+}
+
+/** Hands-free only: short fragments that are not commands are almost always background speech/noise. */
+export function isLikelyNoise(text: string): boolean {
+  const words = text.trim().split(/\s+/).filter((w) => /[a-z0-9ऀ-ॿ]/i.test(w));
+  if (words.length >= 3) return false;
+  const r = route(text, { screenShared: false, hasLastAnswer: true, lastAnswerHasCode: false, mode: "learning" });
+  return r.kind === "llm"; // "stop", "mute", "hello", maths etc. still work
+}
 
 export function interrupt() {
   speaker.stop();
@@ -66,11 +87,17 @@ export async function init() {
   });
   applySettings(settings);
   speaker.onActive = (a) => {
+    if (!a) extendConversation();
     S().set({ status: a ? "speaking" : llmBusy ? "thinking" : "idle" });
     voice.echoGuard = a;
   };
   speaker.onError = (m) => S().showToast(m);
   await listen<boolean>("ptt", (e) => (e.payload ? pttDown() : pttUp()));
+  await listen<boolean>("companion-hover", (e) => S().set({ hover: e.payload }));
+  await listen<boolean>("click-through-changed", (e) => {
+    void updateSettings({ clickThrough: e.payload });
+    S().showToast(e.payload ? "Click-through on: only Lumi herself catches the mouse." : "Click-through off.");
+  });
   await listen("emergency-stop", () => {
     interrupt();
     S().set({ status: "idle", confirm: null });
@@ -79,7 +106,23 @@ export async function init() {
   void refreshEngines();
   void api.hotkeys().then(([ptt]) => S().set({ pttKey: ptt }));
   if (settings.handsFree) void voice.startHandsFree().catch((e) => S().showToast(`Microphone: ${e}`));
-  await setWindowSize(settings.layout);
+  await setWindowSize(settings);
+  await getCurrentWindow().setAlwaysOnTop(settings.alwaysOnTop);
+  express("happy", 2500); // a little hello when she appears
+}
+
+/** Shows an expression for `ms`, then the avatar falls back to the state-driven one. */
+export function express(e: Expression, ms = 3000) {
+  S().set({ expression: e, expressionUntil: Date.now() + ms });
+}
+
+/** Picks a reaction from what Lumi is about to say (cheap keyword rules, no model call). */
+export function reactionFor(text: string): Expression | null {
+  const t = text.slice(0, 200).toLowerCase();
+  if (/^(great|correct|exactly|well done|nice|awesome|perfect|yes!|that's right|good job|excellent|bilkul|shabash)/.test(t.trim())) return "happy";
+  if (/\b(i'?m not sure|i don'?t know|i couldn'?t|can'?t (see|read)|unclear|hmm)\b/.test(t)) return "confused";
+  if (/^(oh|wow|whoa|interesting)\b/.test(t.trim())) return "surprised";
+  return null;
 }
 
 export async function refreshEngines() {
@@ -89,6 +132,8 @@ export async function refreshEngines() {
 function applySettings(s: Settings) {
   speaker.engine = s.ttsEngine;
   speaker.rate = s.speechRate;
+  speaker.volume = s.volume;
+  speaker.hindiVoice = s.piperVoiceHi;
   voice.sensitivity = s.vadSensitivity;
 }
 
@@ -102,18 +147,39 @@ export async function updateSettings(p: Partial<Settings>) {
     if (p.handsFree) await voice.startHandsFree().catch((e) => S().showToast(`Microphone: ${e}`));
     else await voice.close();
   }
-  if (p.layout && p.layout !== before.layout) await setWindowSize(p.layout);
+  if ((p.uiMode && p.uiMode !== before.uiMode) || (p.avatarScale && p.avatarScale !== before.avatarScale)) await setWindowSize(s, before);
+  if (p.alwaysOnTop !== undefined) await getCurrentWindow().setAlwaysOnTop(p.alwaysOnTop);
+  if (p.clickThrough !== undefined) await api.setClickThrough(p.clickThrough);
 }
 
-async function setWindowSize(layout: "compact" | "expanded") {
+/** Companion column size (CSS px) for a given avatar scale. */
+export function companionSize(scale: number) {
+  return { w: Math.round(340 * scale), h: Math.round(600 * scale) };
+}
+export const STUDY_PANEL_W = 440;
+
+/** Resizes the window for the mode/scale while keeping the character's bottom-right corner in place. */
+async function setWindowSize(s: Settings, before?: Settings) {
   const w = getCurrentWindow();
-  if (layout === "expanded") await w.setSize(new LogicalSize(1080, 720));
-  else await w.setSize(new LogicalSize(380, 620));
+  const c = companionSize(s.avatarScale);
+  const width = s.uiMode === "study" ? c.w + STUDY_PANEL_W : c.w;
+  const height = s.uiMode === "study" ? Math.max(c.h, 560) : c.h;
+  if (before) {
+    const sf = await w.scaleFactor();
+    const pos = (await w.outerPosition()).toLogical(sf);
+    const old = await w.outerSize();
+    const oldW = old.width / sf;
+    const oldH = old.height / sf;
+    await w.setSize(new LogicalSize(width, height));
+    await w.setPosition(new LogicalPosition(Math.max(0, pos.x + oldW - width), Math.max(0, pos.y + oldH - height)));
+  } else {
+    await w.setSize(new LogicalSize(width, height));
+  }
 }
 
 export function openPanel(panel: "chat" | "study" | "settings" | "usage") {
   S().set({ panel });
-  if (S().settings?.layout !== "expanded") void updateSettings({ layout: "expanded" });
+  if (S().settings?.uiMode !== "study") void updateSettings({ uiMode: "study" });
 }
 
 let pttHeld = false;
@@ -162,6 +228,9 @@ function speak(text: string) {
 function reply(content: string, userText?: string, speakIt = true) {
   const st = S();
   st.addMessage({ role: "assistant", content, source: "local" });
+  st.set({ bubble: { text: content, at: Date.now() } });
+  const r = reactionFor(content) ?? (/^(hi|hello|hey|you're welcome|anytime|glad)/i.test(content) ? "happy" : null);
+  if (r) express(r, 2500);
   const mode = st.settings!.studyMode;
   if (userText) void api.historyAdd(st.sessionId, "user", userText, mode, "local").catch(() => {});
   void api.historyAdd(st.sessionId, "assistant", content, mode, "local").catch(() => {});
@@ -331,7 +400,9 @@ async function runLLM(text: string, r: Extract<Route, { kind: "llm" }>, source: 
   const flush = () => {
     patchQueued = false;
     S().patchMessage(id, { content: full });
+    S().set({ bubble: { text: full, at: Date.now() } });
   };
+  let reacted = false;
 
   await new Promise<void>((resolve) => {
     api
@@ -353,15 +424,23 @@ async function runLLM(text: string, r: Extract<Route, { kind: "llm" }>, source: 
               patchQueued = true;
               setTimeout(flush, 60); // batch renders: ~16 updates/s instead of one per token
             }
+            if (!reacted && full.length > 24) {
+              reacted = true;
+              const r = reactionFor(full);
+              if (r) express(r, 2600);
+            }
             if (speakOn) chunker.push(e.text).forEach((t) => speaker.enqueue(t));
           } else if (e.event === "done") {
             full = e.full;
             const meta = `${e.model}${e.cached ? " · cached" : ""} · ${e.promptTokens}+${e.completionTokens} tokens · ${(e.ms / 1000).toFixed(1)}s${e.notesUsed ? ` · ${e.notesUsed} note excerpt(s)` : ""}${screenText ? " · screen" : ""}`;
             S().patchMessage(id, { content: full, pending: false, meta, source: e.cached ? "cache" : s.llmProvider });
+            S().set({ bubble: { text: full, at: Date.now() } });
             if (speakOn) chunker.end().forEach((t) => speaker.enqueue(t));
             resolve();
           } else {
             S().patchMessage(id, { content: friendlyError(e.message), pending: false, error: true });
+            S().set({ bubble: { text: friendlyError(e.message), at: Date.now() } });
+            express("sad", 3500);
             resolve();
           }
         },

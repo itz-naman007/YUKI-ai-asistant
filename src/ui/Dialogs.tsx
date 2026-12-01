@@ -11,7 +11,7 @@ function Modal({ children, onClose }: { children: React.ReactNode; onClose: () =
     return () => window.removeEventListener("keydown", k);
   }, [onClose]);
   return (
-    <div className="fixed inset-0 z-40 grid place-items-center bg-black/55 p-3" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div data-modal className="fixed inset-0 z-40 grid place-items-center rounded-[20px] bg-black/55 p-3" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="fade-up flex max-h-full w-full max-w-lg flex-col rounded-2xl bg-panel p-4 shadow-2xl ring-1 ring-line">{children}</div>
     </div>
   );

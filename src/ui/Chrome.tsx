@@ -53,7 +53,7 @@ const STATUS_TEXT: Record<string, string> = {
 };
 
 /** Always-visible privacy indicators: mic live, screen shared, lecture capture. */
-export function StatusLine() {
+export function StatusLine({ compact = false }: { compact?: boolean }) {
   const status = useStore((s) => s.status);
   const micOpen = useStore((s) => s.micOpen);
   const level = useStore((s) => s.micLevel);
@@ -62,7 +62,8 @@ export function StatusLine() {
   const handsFree = useStore((s) => s.settings?.handsFree);
   return (
     <div className="flex min-h-7 flex-wrap items-center justify-center gap-1.5 px-3 text-xs">
-      <span className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-muted glass">
+      {!(compact && status === "idle") && (
+      <span className="flex items-center gap-1.5 rounded-full bg-[#14122b]/80 px-2.5 py-1 text-muted ring-1 ring-white/10">
         {status === "thinking" ? (
           <span className="dots">
             Thinking<span>.</span>
@@ -73,6 +74,7 @@ export function StatusLine() {
           STATUS_TEXT[status]
         )}
       </span>
+      )}
       {micOpen && (
         <span className="flex items-center gap-1.5 rounded-full bg-rose/15 px-2.5 py-1 text-[#ffd2dc]" title="Your microphone is on">
           <span className="live-dot" />

@@ -23,7 +23,7 @@ pub fn truncate_tokens(s: &str, max_tokens: usize) -> String {
     out
 }
 
-const BASE: &str = "You are Lumi, a warm, encouraging personal study tutor. Be clear and concise: short paragraphs, small concrete examples, no filler. Use Markdown and fenced code blocks for code. Replies may be read aloud, so start with a direct one- or two-sentence answer before details. If you are unsure, say so instead of guessing.";
+const BASE: &str = "Be clear and concise: short paragraphs, small concrete examples, no filler. Use Markdown and fenced code blocks for code. Replies may be read aloud, so start with a direct one- or two-sentence answer before details. If you are unsure, say so instead of guessing.";
 
 pub fn mode_prompt(mode: &str) -> &'static str {
     match mode {
@@ -64,6 +64,7 @@ pub struct Built {
 }
 
 pub struct Inputs<'a> {
+    pub persona: &'a str, // empty = built-in tutor persona
     pub mode: &'a str,
     pub level: &'a str,
     pub history: &'a [Message], // previous messages, oldest first (excludes the current user text)
@@ -76,7 +77,8 @@ pub struct Inputs<'a> {
 }
 
 pub fn build(i: &Inputs) -> Built {
-    let mut system = format!("{BASE}\n{}\nStudent level: {}; adjust depth and vocabulary.", mode_prompt(i.mode), i.level);
+    let persona = if i.persona.trim().is_empty() { crate::settings::DEFAULT_PERSONA } else { i.persona.trim() };
+    let mut system = format!("{persona}\n{BASE}\n{}\nStudent level: {}; adjust depth and vocabulary.", mode_prompt(i.mode), i.level);
 
     // Current user turn, with attached context.
     let mut user = String::new();
@@ -185,7 +187,7 @@ mod tests {
             h.push(m("assistant", &"answer ".repeat(150)));
         }
         let b = build(&Inputs {
-            mode: "learning", level: "beginner", history: &h, user_text: "And recursion?", screen: None,
+            persona: "", mode: "learning", level: "beginner", history: &h, user_text: "And recursion?", screen: None,
             screen_kind: None, notes: &[], budget: 1200, max_turns: 6,
         });
         assert!(b.prompt_tokens_est <= 1300, "{}", b.prompt_tokens_est);
@@ -197,7 +199,7 @@ mod tests {
     fn screen_context_is_capped() {
         let screen = "line of code;\n".repeat(2000);
         let b = build(&Inputs {
-            mode: "coding", level: "advanced", history: &[], user_text: "why error", screen: Some(&screen),
+            persona: "", mode: "coding", level: "advanced", history: &[], user_text: "why error", screen: Some(&screen),
             screen_kind: Some("code"), notes: &[], budget: 2000, max_turns: 6,
         });
         assert!(estimate_tokens(&b.messages[0].content) < 1000);

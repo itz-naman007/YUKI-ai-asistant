@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { EnginesStatus, ScreenSource, Settings, StudyMode } from "../lib/ipc";
+import type { Expression } from "../avatar/anime/characters";
 
 export type Status = "idle" | "listening" | "transcribing" | "thinking" | "speaking";
 export type Panel = "chat" | "study" | "settings" | "usage";
@@ -48,6 +49,12 @@ interface Store {
   interim: string;
   cardsOpen: boolean;
   pttKey: string;
+  hover: boolean;
+  pinned: boolean;
+  inputOpen: boolean;
+  expression: Expression | null;
+  expressionUntil: number;
+  bubble: { text: string; at: number } | null;
   set: (p: Partial<Store>) => void;
   setSettings: (p: Partial<Settings>) => void;
   addMessage: (m: Omit<UiMessage, "id">) => string;
@@ -75,6 +82,12 @@ export const useStore = create<Store>((set, get) => ({
   interim: "",
   cardsOpen: false,
   pttKey: "",
+  hover: false,
+  pinned: false,
+  inputOpen: false,
+  expression: null,
+  expressionUntil: 0,
+  bubble: null,
   set: (p) => set(p),
   setSettings: (p) => {
     const s = get().settings;

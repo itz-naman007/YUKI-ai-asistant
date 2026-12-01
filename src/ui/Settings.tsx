@@ -3,7 +3,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useStore } from "../app/store";
 import { api, type Settings } from "../lib/ipc";
 import { updateSettings, refreshEngines } from "../brain/assistant";
-import { speaker } from "../voice/speaker";
+import { speaker, VOICE_SAMPLES } from "../voice/speaker";
+import { CHARACTERS } from "../avatar/anime/characters";
 import { Icon } from "./icons";
 
 function Row({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
@@ -53,10 +54,10 @@ function Num<K extends keyof Settings>({ k, min, max, step = 1 }: { k: K; min: n
   );
 }
 
-function Select<K extends keyof Settings>({ k, options }: { k: K; options: [string, string][] }) {
+function Select<K extends keyof Settings>({ k, options, bool }: { k: K; options: [string, string][]; bool?: boolean }) {
   const [v, set] = useField(k);
   return (
-    <select value={String(v)} onChange={(e) => set(e.target.value as Settings[K])}>
+    <select value={String(v)} onChange={(e) => set((bool ? e.target.value === "true" : e.target.value) as Settings[K])}>
       {options.map(([val, label]) => (
         <option key={val} value={val}>
           {label}
@@ -170,6 +171,84 @@ function ModelPicker({ k, label, hint }: { k: "modelSmall" | "modelLarge" | "mod
   );
 }
 
+const EN_VOICES: [string, string][] = [
+  ["en_US-hfc_female-medium", "HFC (US female) — default"],
+  ["en_US-kristin-medium", "Kristin (US female, warm)"],
+  ["en_GB-jenny_dioco-medium", "Jenny (British female)"],
+  ["en_US-amy-medium", "Amy (US female)"],
+  ["en_GB-cori-high", "Cori (British female, high quality, 114 MB)"],
+  ["en_US-lessac-medium", "Lessac (US)"],
+];
+const HI_VOICES: [string, string][] = [["hi_IN-priyamvada-medium", "Priyamvada (Hindi female)"]];
+
+function testVoice(lang: "en" | "hi") {
+  speaker.stop();
+  speaker.resetFallback();
+  speaker.enqueue(VOICE_SAMPLES[lang]);
+}
+
+function VoicePicker({ k, label, voices, hint }: { k: "piperVoice" | "piperVoiceHi"; label: string; voices: [string, string][]; hint?: string }) {
+  const [v, set] = useField(k);
+  const [installed, setInstalled] = useState<string[]>([]);
+  const [busy, setBusy] = useState("");
+  const load = () => api.voicesInstalled().then(setInstalled);
+  useEffect(() => {
+    void load();
+  }, []);
+  const ok = installed.includes(v);
+  return (
+    <Row label={label} hint={ok ? hint : `Not downloaded yet (~63 MB). ${hint ?? ""}`}>
+      <select className="w-56" value={v} onChange={(e) => set(e.target.value)}>
+        {voices.map(([id, name]) => (
+          <option key={id} value={id}>
+            {installed.includes(id) ? "✓ " : ""}
+            {name}
+          </option>
+        ))}
+      </select>
+      {!ok && (
+        <button
+          className="btn"
+          disabled={!!busy}
+          onClick={async () => {
+            setBusy("…");
+            try {
+              await api.enginesInstall(`piper-voice:${v}`, (e) => e.event === "progress" && setBusy(`${Math.round((e.received / (e.total || 1)) * 100)}%`));
+            } catch (err) {
+              useStore.getState().showToast(`Download failed: ${err}`);
+            }
+            setBusy("");
+            speaker.resetFallback();
+            void load();
+          }}
+        >
+          <Icon name="download" size={14} /> {busy || "Get"}
+        </button>
+      )}
+    </Row>
+  );
+}
+
+function Persona() {
+  const [v, set] = useField("persona");
+  const [local, setLocal] = useState(v);
+  useEffect(() => setLocal(v), [v]);
+  return (
+    <div className="py-2">
+      <div className="text-[13px]">Personality & teaching style</div>
+      <div className="mb-1.5 text-[11px] text-faint">System prompt for Lumi. Leave empty for the built-in friendly tutor.</div>
+      <textarea
+        rows={4}
+        className="w-full resize-y text-xs"
+        placeholder="You are Lumi, a friendly, patient study companion… (built-in default)"
+        value={local}
+        onChange={(e) => setLocal(e.target.value)}
+        onBlur={() => local !== v && set(local)}
+      />
+    </div>
+  );
+}
+
 export function SettingsPanel() {
   const s = useStore((st) => st.settings);
   const showToast = useStore((st) => st.showToast);
@@ -225,6 +304,7 @@ export function SettingsPanel() {
             <Row label="Recent turns remembered" hint="Older turns are reduced to a short topic list.">
               <Num k="historyTurns" min={1} max={12} />
             </Row>
+            <Persona />
             <Row label="Cache repeated questions">
               <Toggle k="cacheEnabled" />
               <button className="btn" onClick={() => api.cacheClear().then(() => showToast("Cache cleared."))}>
@@ -235,76 +315,35 @@ export function SettingsPanel() {
         )}
       </Section>
 
-      <Section title="Voice">
-        <EngineInstaller />
-        <Row label="Speech model" hint="tiny: fastest, any CPU. base: more accurate, 4+ cores.">
-          <Select
-            k="sttModel"
-            options={[
-              ["tiny.en", "tiny.en (fast)"],
-              ["base.en", "base.en (accurate)"],
-            ]}
-          />
+      <Section title="Avatar">
+        <Row label="Character">
+          <Select k="character" options={Object.entries(CHARACTERS).map(([id, c]) => [id, c.name])} />
         </Row>
-        <Row label="CPU threads for speech">
-          <Num k="sttThreads" min={1} max={8} />
-        </Row>
-        <Row label="Reply voice">
-          <Select
-            k="ttsEngine"
-            options={[
-              ["piper", "Piper (natural, local)"],
-              ["system", "Windows voice"],
-              ["off", "Text only"],
-            ]}
-          />
-        </Row>
-        <Row label="Piper voice" hint="medium sounds better; low is lighter.">
-          <Select
-            k="piperVoice"
-            options={[
-              ["en_US-lessac-medium", "Lessac (US) medium"],
-              ["en_US-lessac-low", "Lessac (US) low"],
-              ["en_US-amy-medium", "Amy (US) medium"],
-              ["en_GB-alba-medium", "Alba (UK) medium"],
-            ]}
-          />
-        </Row>
-        <Row label="Speaking speed">
-          <Num k="speechRate" min={0.7} max={1.5} step={0.05} />
-        </Row>
-        <Row label="Speak replies aloud">
-          <Toggle k="speakResponses" />
-        </Row>
-        <Row label="Hands-free listening" hint="Mic stays on and detects when you speak. You can interrupt me by talking.">
-          <Toggle k="handsFree" />
-        </Row>
-        <Row label="Voice detection sensitivity">
-          <Num k="vadSensitivity" min={0.1} max={0.9} step={0.05} />
-        </Row>
-      </Section>
-
-      <Section title="Avatar & performance">
-        <Row label="Avatar">
+        <Row label="Avatar type" hint="Anime 2D is the lightest. 3D loads a .glb model (custom avatars).">
           <Select
             k="avatarMode"
             options={[
-              ["3d", "3D"],
-              ["2d", "2D (lightest)"],
-              ["off", "Hidden"],
+              ["anime", "Anime (2D, recommended)"],
+              ["3d", "3D model (.glb)"],
+              ["off", "Hidden (small bubble only)"],
             ]}
           />
         </Row>
-        <Row label="Rendering quality" hint="Low: lower resolution, no anti-aliasing, fewer frames. For older or integrated GPUs.">
-          <Select
-            k="quality"
-            options={[
-              ["high", "Normal"],
-              ["low", "Low-performance"],
-            ]}
-          />
+        <Row label="Size" hint="Tip: Ctrl + scroll over Lumi also resizes her.">
+          <Num k="avatarScale" min={0.6} max={1.6} step={0.05} />
         </Row>
-        <Row label="Custom avatar (.glb)" hint={s.customAvatar || "Ready-made GLB with ARKit/Oculus blendshapes works best."}>
+        <Row label="Always on top">
+          <Toggle k="alwaysOnTop" />
+        </Row>
+        <Row label="Click-through around her" hint="Clicks on the transparent area go to the app behind. Tray menu toggles this too.">
+          <Toggle k="clickThrough" />
+        </Row>
+        <Row label="Position">
+          <button className="btn" onClick={() => api.resetPosition()}>
+            Reset to corner
+          </button>
+        </Row>
+        <Row label="Custom 3D avatar (.glb)" hint={s.customAvatar || "A GLB with ARKit/Oculus blendshapes (e.g. a VRM exported to GLB)."}>
           <button
             className="btn"
             onClick={async () => {
@@ -315,10 +354,119 @@ export function SettingsPanel() {
             Choose…
           </button>
           {s.customAvatar && (
-            <button className="btn" onClick={() => updateSettings({ customAvatar: "" })}>
+            <button className="btn" onClick={() => updateSettings({ customAvatar: "", avatarMode: "anime" })}>
               Reset
             </button>
           )}
+        </Row>
+      </Section>
+
+      <Section title="Voice">
+        <EngineInstaller />
+        <VoicePicker k="piperVoice" label="Her voice (English)" voices={EN_VOICES} />
+        <VoicePicker k="piperVoiceHi" label="Hindi voice" voices={HI_VOICES} hint="Used automatically for Hindi (Devanagari) sentences." />
+        <Row label="Test voice">
+          <button className="btn" onClick={() => testVoice("en")}>
+            <Icon name="volume" size={14} /> English
+          </button>
+          <button className="btn" onClick={() => testVoice("hi")}>
+            हिन्दी
+          </button>
+        </Row>
+        <Row label="Volume">
+          <Num k="volume" min={0} max={1} step={0.05} />
+        </Row>
+        <Row label="Speaking speed">
+          <Num k="speechRate" min={0.7} max={1.5} step={0.05} />
+        </Row>
+        <Row label="Reply voice engine">
+          <Select
+            k="ttsEngine"
+            options={[
+              ["piper", "Piper (natural, local)"],
+              ["system", "Windows voice"],
+              ["off", "Text only"],
+            ]}
+          />
+        </Row>
+        <Row label="Speak replies aloud">
+          <Toggle k="speakResponses" />
+        </Row>
+        <Row label="Language you speak" hint="Hindi/Hinglish is written back in Latin script (Hinglish). Needs the multilingual model below.">
+          <Select
+            k="language"
+            options={[
+              ["en", "English"],
+              ["hi", "Hindi / Hinglish"],
+              ["auto", "English + Hinglish"],
+            ]}
+          />
+        </Row>
+        <Row label="Speech recognition model" hint="tiny.en: fastest. base.en: accurate English. base: multilingual (Hindi/Hinglish), 57 MB.">
+          <Select
+            k="sttModel"
+            options={[
+              ["tiny.en", "tiny.en (fast)"],
+              ["base.en", "base.en (accurate)"],
+              ["base", "base (multilingual)"],
+            ]}
+          />
+        </Row>
+        <Row label="CPU threads for speech">
+          <Num k="sttThreads" min={1} max={8} />
+        </Row>
+        <Row label="Hands-free listening" hint="Mic stays on and detects when you speak. Talk over her to interrupt.">
+          <Toggle k="handsFree" />
+        </Row>
+        <Row label="Hands-free: answer only when called “Lumi”" hint="Stops videos and people nearby from triggering her. Follow-ups within 20 s of her reply don't need the name.">
+          <Toggle k="wakeWord" />
+        </Row>
+        <Row label="Voice detection sensitivity">
+          <Num k="vadSensitivity" min={0.1} max={0.9} step={0.05} />
+        </Row>
+      </Section>
+
+      <Section title="Appearance">
+        <Row label="Mode" hint="Companion: just Lumi on your desktop. Study: adds the conversation panel. Double-click her to switch.">
+          <Select
+            k="uiMode"
+            options={[
+              ["companion", "Companion"],
+              ["study", "Study"],
+            ]}
+          />
+        </Row>
+        <Row label="Floating controls">
+          <Select
+            k="controls"
+            options={[
+              ["hover", "Show on hover"],
+              ["always", "Always visible"],
+            ]}
+          />
+        </Row>
+        <Row label="Close button" hint="Hide to tray keeps her running in the background (tray icon brings her back).">
+          <Select
+            k="hideToTray"
+            options={[
+              ["false", "Exits Lumi"],
+              ["true", "Hides to tray"],
+            ] as [string, string][]}
+            bool
+          />
+        </Row>
+      </Section>
+
+      <Section title="Performance">
+        <Row label="Low-resource mode" hint="Fewer animation frames and lighter rendering. Good for 8 GB / integrated-GPU PCs on battery.">
+          <input
+            type="checkbox"
+            checked={s.quality === "low"}
+            onChange={(e) => updateSettings(e.target.checked ? { quality: "low", idleFps: 8 } : { quality: "high", idleFps: 12 })}
+          />
+        </Row>
+        <Row label="Idle animation FPS" hint="Speaking always runs smoother (20–30 fps); nothing renders while hidden or minimised.">
+          <Num k="idleFps" min={4} max={30} />
         </Row>
       </Section>
 

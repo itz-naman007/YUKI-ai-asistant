@@ -10,7 +10,7 @@ pub struct Transcript {
     pub ms: u128,
 }
 
-pub async fn transcribe(data: &Path, model: &str, threads: u32, wav: &[u8]) -> Result<Transcript> {
+pub async fn transcribe(data: &Path, model: &str, threads: u32, lang: &str, wav: &[u8]) -> Result<Transcript> {
     let cli = crate::engines::whisper_cli(data);
     let model_path = crate::engines::whisper_model(data, model);
     if !cli.is_file() {
@@ -30,8 +30,9 @@ pub async fn transcribe(data: &Path, model: &str, threads: u32, wav: &[u8]) -> R
         .arg(&model_path)
         .arg("-f")
         .arg(&tmp)
-        .args(["-nt", "-np", "-l", "en", "-t"])
+        .args(["-nt", "-np", "-t"])
         .arg(threads.clamp(1, 16).to_string())
+        .args(language_args(lang))
         .current_dir(cli.parent().unwrap())
         .creation_flags(CREATE_NO_WINDOW)
         .kill_on_drop(true)
@@ -44,6 +45,22 @@ pub async fn transcribe(data: &Path, model: &str, threads: u32, wav: &[u8]) -> R
     }
     let text = clean(&String::from_utf8_lossy(&out.stdout));
     Ok(Transcript { text, ms: t0.elapsed().as_millis() })
+}
+
+/// Hindi/Hinglish speech: small Whisper models often write Hindi in Urdu script, and non-ASCII prompts
+/// cannot pass through whisper-cli's argv on Windows. Decoding as Hindi with a romanised Hinglish prompt
+/// gives Latin-script Hinglish and leaves English speech as normal English (verified), which is what a
+/// Hinglish learner types anyway and what the LLM understands best.
+pub fn language_args(lang: &str) -> Vec<String> {
+    match lang {
+        "hi" | "auto" => vec![
+            "-l".into(),
+            "hi".into(),
+            "--prompt".into(),
+            "Namaste! Aaj hum binary search padhenge. Mujhe yeh samajh nahi aaya, please explain karo.".into(),
+        ],
+        other => vec!["-l".into(), other.into()],
+    }
 }
 
 /// Remove whisper's non-speech annotations and common silence hallucinations.

@@ -17,7 +17,7 @@ export interface Settings {
   historyTurns: number;
   allowImages: boolean;
   cacheEnabled: boolean;
-  sttModel: "tiny.en" | "base.en";
+  sttModel: "tiny.en" | "base.en" | "base";
   sttThreads: number;
   ttsEngine: "piper" | "system" | "off";
   piperVoice: string;
@@ -25,7 +25,7 @@ export interface Settings {
   handsFree: boolean;
   vadSensitivity: number;
   speakResponses: boolean;
-  avatarMode: "3d" | "2d" | "off";
+  avatarMode: "anime" | "3d" | "2d" | "off";
   quality: "low" | "high";
   customAvatar: string;
   layout: "compact" | "expanded";
@@ -33,6 +33,20 @@ export interface Settings {
   level: "beginner" | "intermediate" | "advanced";
   saveHistory: boolean;
   typingMode: "auto" | "type" | "paste";
+  settingsVersion: number;
+  uiMode: "companion" | "study";
+  character: string;
+  avatarScale: number;
+  alwaysOnTop: boolean;
+  clickThrough: boolean;
+  controls: "hover" | "always";
+  idleFps: number;
+  volume: number;
+  language: "en" | "hi" | "auto";
+  piperVoiceHi: string;
+  persona: string;
+  hideToTray: boolean;
+  wakeWord: boolean;
 }
 
 export interface Message {
@@ -145,7 +159,11 @@ export const api = {
     return invoke<void>("engines_install", { component, onEvent: ch });
   },
   sttTranscribe: (wav: Uint8Array) => invoke<{ text: string; ms: number }>("stt_transcribe", wav),
-  ttsSpeak: (text: string) => invoke<ArrayBuffer>("tts_speak", { text }),
+  ttsSpeak: (text: string, voice?: string) => invoke<ArrayBuffer>("tts_speak", { text, voice: voice ?? null }),
+  voicesInstalled: () => invoke<string[]>("voices_installed"),
+  setHitRegions: (regions: [number, number, number, number][]) => invoke<void>("set_hit_regions", { regions }),
+  setClickThrough: (enabled: boolean) => invoke<void>("set_click_through", { enabled }),
+  resetPosition: () => invoke<void>("reset_position"),
   ttsWarmup: () => invoke<void>("tts_warmup"),
   chatSend: (args: ChatArgs, onEvent: (e: ChatEvent) => void) => {
     const ch = new Channel<ChatEvent>();

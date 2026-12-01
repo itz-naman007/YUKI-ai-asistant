@@ -35,6 +35,19 @@ pub fn has_api_key(provider: String) -> bool {
 }
 
 // ---------------- engines ----------------
+/// Which Piper voices are installed (for the voice picker).
+#[tauri::command]
+pub fn voices_installed(state: State<AppState>) -> Vec<String> {
+    let dir = engines::engines_dir(&state.data_dir).join("piper").join("voices");
+    std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".onnx")).map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[tauri::command]
 pub fn engines_status(state: State<AppState>) -> engines::EnginesStatus {
     let s = Settings::load(&state.db.lock().unwrap());
@@ -67,14 +80,20 @@ pub struct SttResult {
 pub async fn stt_transcribe(state: State<'_, AppState>, request: Request<'_>) -> R<SttResult> {
     let InvokeBody::Raw(wav) = request.body() else { return Err("expected raw WAV bytes".into()) };
     let s = Settings::load(&state.db.lock().unwrap());
-    let t = crate::stt::transcribe(&state.data_dir, &s.stt_model, s.stt_threads, wav).await.map_err(e)?;
+    let lang = if s.stt_model.ends_with(".en") {
+        "en".to_string()
+    } else {
+        s.language.clone()
+    };
+    let t = crate::stt::transcribe(&state.data_dir, &s.stt_model, s.stt_threads, &lang, wav).await.map_err(e)?;
     Ok(SttResult { text: t.text, ms: t.ms })
 }
 
 #[tauri::command]
-pub async fn tts_speak(state: State<'_, AppState>, text: String) -> R<Response> {
+pub async fn tts_speak(state: State<'_, AppState>, text: String, voice: Option<String>) -> R<Response> {
     let s = Settings::load(&state.db.lock().unwrap());
-    let wav = state.tts.synth(&state.data_dir, &s.piper_voice, s.speech_rate, &text).await.map_err(e)?;
+    let voice = voice.filter(|v| !v.is_empty()).unwrap_or(s.piper_voice);
+    let wav = state.tts.synth(&state.data_dir, &voice, s.speech_rate, &text).await.map_err(e)?;
     Ok(Response::new(wav))
 }
 
@@ -165,6 +184,7 @@ pub async fn chat_send(state: State<'_, AppState>, args: ChatArgs, on_event: Cha
     };
 
     let built = context::build(&context::Inputs {
+        persona: &s.persona,
         mode: &args.mode,
         level: &s.level,
         history: &history,
@@ -484,4 +504,31 @@ pub fn emit_ready(app: AppHandle) {
 #[tauri::command]
 pub fn hotkeys() -> (String, String) {
     crate::HOTKEYS.lock().unwrap().clone()
+}
+
+/// Rectangles (CSS px, window-relative) that should receive the mouse: the character and open panels.
+#[tauri::command]
+pub fn set_hit_regions(comp: State<crate::companion::Companion>, regions: Vec<[f64; 4]>) {
+    comp.set_regions(regions);
+}
+
+#[tauri::command]
+pub fn set_click_through(comp: State<crate::companion::Companion>, enabled: bool) {
+    comp.click_through.store(enabled, Ordering::SeqCst);
+}
+
+/// Moves the companion to the bottom-right of the primary monitor.
+#[tauri::command]
+pub fn reset_position(app: AppHandle) {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("main") {
+        if let (Ok(Some(m)), Ok(size)) = (w.primary_monitor(), w.outer_size()) {
+            let (mp, ms) = (m.position(), m.size());
+            let x = mp.x + ms.width as i32 - size.width as i32 - 40;
+            let y = mp.y + ms.height as i32 - size.height as i32 - 60;
+            let _ = w.set_position(tauri::PhysicalPosition::new(x.max(mp.x), y.max(mp.y)));
+            let _ = w.unminimize();
+            let _ = w.show();
+        }
+    }
 }

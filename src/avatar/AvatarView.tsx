@@ -4,37 +4,139 @@ import { useStore } from "../app/store";
 import { speaker } from "../voice/speaker";
 import { api } from "../lib/ipc";
 import type { AvatarEngine, AvatarState } from "./AvatarEngine";
+import { AnimeSvg } from "./anime/AnimeSvg";
+import { AnimeRig, type RigState } from "./anime/rig";
+import { CanvasRenderer } from "./anime/canvasRenderer";
+import { CHARACTERS, type Expression } from "./anime/characters";
 
-function avatarState(status: string): AvatarState {
+function rigState(status: string): RigState {
   if (status === "listening" || status === "transcribing") return "listening";
   if (status === "thinking") return "thinking";
   if (status === "speaking") return "speaking";
   return "idle";
 }
 
-/** 3D avatar (lazy-loaded so the three.js bundle is only fetched when used). */
+/** Expression shown right now: a timed override from the conversation, else one derived from the state. */
+export function useExpression(): Expression {
+  const status = useStore((s) => s.status);
+  const override = useStore((s) => s.expression);
+  const until = useStore((s) => s.expressionUntil);
+  const [, force] = useState(0);
+  useEffect(() => {
+    const left = until - Date.now();
+    if (left > 0) {
+      const t = setTimeout(() => force((n) => n + 1), left + 20);
+      return () => clearTimeout(t);
+    }
+  }, [until]);
+  if (override && until > Date.now()) return override;
+  if (status === "thinking") return "thinking";
+  if (status === "speaking") return "explaining";
+  if (status === "listening" || status === "transcribing") return "listening";
+  return "neutral";
+}
+
+/** Stops rendering while the window is minimised or hidden to tray (WebView2 keeps the page "visible"). */
+function useWindowShown(cb: (shown: boolean) => void) {
+  const latest = useRef(cb);
+  latest.current = cb;
+  useEffect(() => {
+    const w = getCurrentWindow();
+    const check = async () => latest.current(!(await w.isMinimized().catch(() => false)) && (await w.isVisible().catch(() => true)));
+    const un = [w.onResized(check), w.onFocusChanged(check)];
+    return () => un.forEach((p) => p.then((u) => u()));
+  }, []);
+}
+
+function AnimeAvatar() {
+  const ref = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const rig = useRef<AnimeRig | null>(null);
+  const status = useStore((s) => s.status);
+  const character = useStore((s) => s.settings?.character ?? "lumi");
+  const quality = useStore((s) => s.settings?.quality ?? "high");
+  const idleFps = useStore((s) => s.settings?.idleFps ?? 12);
+  const expression = useExpression();
+  const palette = CHARACTERS[character] ?? CHARACTERS.lumi;
+
+  const qualityRef = useRef(quality);
+  qualityRef.current = quality;
+  useEffect(() => {
+    const svg = ref.current?.querySelector("svg");
+    const canvas = canvasRef.current;
+    if (!svg || !canvas) return;
+    const r = new AnimeRig(svg, () => speaker.level());
+    rig.current = r;
+    (window as unknown as { __rig?: AnimeRig }).__rig = r;
+    // Bitmap-layer canvas renderer: rasterise once, composite per frame. Falls back to live SVG on failure.
+    const renderer = new CanvasRenderer(canvas, svg, () => (qualityRef.current === "low" ? 0.75 : 1));
+    let timer = 0;
+    const rebuild = () => {
+      clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        renderer
+          .build()
+          .then(() => {
+            r.renderer = renderer;
+            setCanvasMode(true);
+          })
+          .catch(() => {
+            r.renderer = null;
+            setCanvasMode(false);
+          });
+      }, 120);
+    };
+    rebuild();
+    const ro = new ResizeObserver(rebuild);
+    ro.observe(canvas);
+    return () => {
+      ro.disconnect();
+      clearTimeout(timer);
+      r.dispose();
+      renderer.dispose();
+      rig.current = null;
+    };
+  }, [character]);
+  const [canvasMode, setCanvasMode] = useState(false);
+  useEffect(() => rig.current?.setState(rigState(status)), [status, character]);
+  useEffect(() => rig.current?.setExpression(expression), [expression, character]);
+  useEffect(() => {
+    if (!rig.current) return;
+    rig.current.idleFps = idleFps;
+    rig.current.lowQuality = quality === "low";
+    void rig.current.renderer?.build();
+    rig.current.schedule();
+  }, [idleFps, quality, character]);
+  useWindowShown((shown) => rig.current?.setVisible(shown));
+
+  return (
+    <div ref={ref} className="relative h-full w-full">
+      {/* static source art; also provides the silhouette used for click-through */}
+      <div className="h-full w-full" style={{ visibility: canvasMode ? "hidden" : "visible" }}>
+        <AnimeSvg palette={palette} />
+      </div>
+      <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" style={{ visibility: canvasMode ? "visible" : "hidden" }} />
+    </div>
+  );
+}
+
+/** Optional 3D/GLB avatar (custom models). Lazy-loaded so three.js costs nothing unless chosen. */
 function Avatar3D() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const engine = useRef<AvatarEngine | null>(null);
   const status = useStore((s) => s.status);
   const quality = useStore((s) => s.settings?.quality ?? "high");
   const custom = useStore((s) => s.settings?.customAvatar ?? "");
-  const lastError = useStore((s) => s.messages[s.messages.length - 1]?.error);
-  const [failed, setFailed] = useState<string | null>(null);
-
+  const expression = useExpression();
   useEffect(() => {
     let disposed = false;
     (async () => {
-      try {
-        const { AvatarEngine } = await import("./AvatarEngine");
-        if (disposed || !canvas.current) return;
-        const e = new AvatarEngine(canvas.current, quality, () => speaker.level());
-        engine.current = e;
-        const buf = custom ? await api.readAvatarFile(custom).catch(() => undefined) : undefined;
-        await e.load(buf);
-      } catch (err) {
-        setFailed(String(err));
-      }
+      const { AvatarEngine } = await import("./AvatarEngine");
+      if (disposed || !canvas.current) return;
+      const e = new AvatarEngine(canvas.current, quality, () => speaker.level());
+      engine.current = e;
+      const buf = custom ? await api.readAvatarFile(custom).catch(() => undefined) : undefined;
+      await e.load(buf);
     })();
     return () => {
       disposed = true;
@@ -43,74 +145,15 @@ function Avatar3D() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [custom]);
-
-  // WebView2 keeps the page "visible" when the window is minimised, so stop rendering explicitly.
-  useEffect(() => {
-    const w = getCurrentWindow();
-    const check = async () => engine.current?.setVisible(!(await w.isMinimized().catch(() => false)));
-    const unlisten = [w.onResized(check), w.onFocusChanged(check)];
-    return () => unlisten.forEach((p) => p.then((u) => u()));
-  }, []);
-  useEffect(() => engine.current?.setState(avatarState(status)), [status]);
+  useEffect(() => engine.current?.setState(rigState(status) as AvatarState), [status]);
   useEffect(() => engine.current?.setQuality(quality), [quality]);
-  useEffect(() => engine.current?.setEmotion(lastError ? "concerned" : "happy"), [lastError]);
-
-  if (failed) return <Avatar2D />;
+  useEffect(() => engine.current?.setEmotion(expression === "happy" ? "happy" : expression === "confused" || expression === "sad" ? "concerned" : "neutral"), [expression]);
+  useWindowShown((shown) => engine.current?.setVisible(shown));
   return <canvas ref={canvas} className="block h-full w-full" />;
 }
 
-/** Very cheap SVG face: CSS blink, mouth driven only while speaking. */
-export function Avatar2D() {
-  const status = useStore((s) => s.status);
-  const mouth = useRef<SVGEllipseElement>(null);
-  useEffect(() => {
-    if (status !== "speaking") {
-      mouth.current?.setAttribute("ry", "2");
-      return;
-    }
-    let raf = 0;
-    let last = 0;
-    const loop = (t: number) => {
-      if (t - last > 50) {
-        last = t;
-        mouth.current?.setAttribute("ry", String(2 + speaker.level() * 14));
-      }
-      raf = requestAnimationFrame(loop);
-    };
-    raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
-  }, [status]);
-  const tilt = status === "listening" ? 6 : status === "thinking" ? -5 : 0;
-  const look = status === "thinking" ? 5 : 0;
-  return (
-    <div className="face2d grid h-full w-full place-items-center">
-      <svg viewBox="0 0 200 200" className="h-[85%] max-h-56" style={{ transform: `rotate(${tilt}deg)`, transition: "transform .4s" }}>
-        <defs>
-          <linearGradient id="a2g" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0" stopColor="#8b7bff" />
-            <stop offset="1" stopColor="#3dd6d0" />
-          </linearGradient>
-        </defs>
-        <circle cx="100" cy="104" r="78" fill="url(#a2g)" opacity=".9" />
-        <ellipse cx="100" cy="108" rx="62" ry="60" fill="#f7d8c6" />
-        <path d="M38 96 Q100 20 162 96 Q150 60 100 56 Q50 60 38 96Z" fill="#2f2a55" />
-        <g className="blink" style={{ transformBox: "fill-box" }}>
-          <ellipse cx={78 + look} cy={104 - look / 2} rx="8" ry="11" fill="#1f1d38" />
-          <ellipse cx={122 + look} cy={104 - look / 2} rx="8" ry="11" fill="#1f1d38" />
-        </g>
-        <circle cx={81 + look} cy="100" r="3" fill="#fff" />
-        <circle cx={125 + look} cy="100" r="3" fill="#fff" />
-        <ellipse cx="62" cy="124" rx="9" ry="5" fill="#ff9fb0" opacity=".5" />
-        <ellipse cx="138" cy="124" rx="9" ry="5" fill="#ff9fb0" opacity=".5" />
-        <ellipse ref={mouth} cx="100" cy="136" rx="9" ry="2" fill="#7a2f45" />
-        <path d="M88 132 Q100 142 112 132" stroke="#c0506a" strokeWidth="3" fill="none" strokeLinecap="round" opacity={status === "speaking" ? 0 : 1} />
-      </svg>
-    </div>
-  );
-}
-
 export function AvatarView() {
-  const mode = useStore((s) => s.settings?.avatarMode ?? "3d");
+  const mode = useStore((s) => s.settings?.avatarMode ?? "anime");
   if (mode === "off") return null;
-  return mode === "3d" ? <Avatar3D /> : <Avatar2D />;
+  return mode === "3d" ? <Avatar3D /> : <AnimeAvatar />;
 }

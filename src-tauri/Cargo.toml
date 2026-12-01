@@ -1,6 +1,6 @@
 [package]
 name = "lumi"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Lightweight voice study companion"
 
@@ -23,11 +23,11 @@ reqwest = { version = "0.13.5", default-features = false, features = ["rustls", 
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-tauri = { version = "2.13.0", features = [] }
+tauri = { version = "2.13.0", features = ["tray-icon"] }
 tauri-plugin-dialog = "2.9.0"
 tauri-plugin-global-shortcut = "2.4.1"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "time", "fs"] }
-windows = { version = "0.101.0", features = ["Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Globalization", "Foundation", "Foundation_Collections", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_Security_Credentials", "Win32_System_Com", "Win32_UI_Accessibility"] }
+windows = { version = "0.101.0", features = ["Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Globalization", "Foundation", "Foundation_Collections", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_Security_Credentials", "Win32_System_Com", "Win32_UI_Accessibility", "Win32_UI_HiDpi"] }
 xcap = "0.9.11"
 zip = "9.9.0"
 

@@ -126,3 +126,21 @@ describe("screen context", () => {
     expect(b.text()).toContain("reaction");
   });
 });
+
+describe("hands-free noise filter", async () => {
+  const { isLikelyNoise, mentionsLumi } = await import("./assistant");
+  it("recognises her name in common whisper spellings", () => {
+    expect(mentionsLumi("Lumi, what is a heap?")).toBe(true);
+    expect(mentionsLumi("hey loomy explain this")).toBe(true);
+    expect(mentionsLumi("In this episode, I will see you in the next video.")).toBe(false);
+    expect(mentionsLumi("luminous materials")).toBe(false);
+  });
+  it("drops short non-command fragments, keeps commands and real questions", () => {
+    expect(isLikelyNoise("There'll be.")).toBe(true);
+    expect(isLikelyNoise("Oh")).toBe(true);
+    expect(isLikelyNoise("Stop.")).toBe(false);
+    expect(isLikelyNoise("mute")).toBe(false);
+    expect(isLikelyNoise("hello")).toBe(false);
+    expect(isLikelyNoise("What is recursion?")).toBe(false);
+  });
+});

@@ -1,6 +1,10 @@
-# Lumi: a lightweight 3D voice study companion
+# Lumi: an anime study companion for your desktop
 
-Lumi is a small desktop tutor for Windows. You can talk to it, it answers out loud with an animated 3D avatar, it reads your screen when you share it, and it types notes or code into other apps when you ask and confirm.
+Lumi is an anime-style study companion who floats on your Windows desktop. Her window is truly transparent: only she is visible, and clicks pass through around her. Talk to her and she answers in a natural female voice, with expressions and lip-sync. She reads your screen when you share it and types notes or code into other apps when you ask and confirm.
+
+**v0.2 upgrade:** see [docs/COMPANION_UPGRADE.md](docs/COMPANION_UPGRADE.md) for the companion window, the anime rig, the female and Hindi voices, Hinglish speech, the wake name, and measurements.
+
+Quick controls: **drag** her to move · **click** to pin the controls · **double-click** for study mode · **Ctrl + scroll** to resize · hover to see mic, type, screen share, study, settings, mute, minimize and exit · tray icon to show/hide or toggle click-through.
 
 It's built to run on low-end PCs. Speech recognition, the voice, OCR and the default AI model all run on your machine. Most requests never reach an LLM: commands, maths, note search, screen reading and repeated questions are answered locally.
 
@@ -10,8 +14,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design, and [docs/PERFO
 
 | Area | What works |
 |---|---|
-| Voice | Hold-to-talk (mic button or the global hotkey), optional hands-free mode with voice detection, barge-in (start talking to interrupt), local whisper.cpp speech recognition, local Piper voice that starts speaking after the first sentence, Windows voice as fallback |
-| Avatar | Original GLB avatar (Three.js, cel-shaded, ~8k triangles) with blinking, breathing, head motion, gaze, lip-sync from the audio level, and listening/thinking/speaking/concerned states. Frame rate drops to 10 fps when idle and 0 when hidden or minimised. There's also a 2D SVG avatar, a "hidden" mode, a low-quality mode, and support for custom GLBs with ARKit/Oculus blendshapes |
+| Voice | Female Piper voice by default (HFC, US), with Kristin, Jenny (UK), Amy or Cori as options, a Hindi female voice used automatically for Devanagari, and volume, speed and a test button. Hold-to-talk or hands-free with a wake name ("Lumi, …") and barge-in. whisper.cpp speech recognition: English models, plus a multilingual model that writes Hindi/Hinglish back in Latin script |
+| Avatar | Original layered 2D anime girl (3 colour presets) drawn from pre-rasterised layer bitmaps. She blinks, breathes, moves her head and eyes, and her hair sways. Expressions: happy, listening, thinking, confused, surprised, explaining, sad. Lip-sync follows the audio level. 12 fps when idle, 0 when hidden. The optional 3D engine loads custom GLB/VRM-style avatars |
 | Screen | Share a whole display or one window. A capture happens only when a question needs it, or when you press capture. Text is read with Windows' built-in OCR (Tesseract is used as a fallback if installed), classified as code / error / maths / prose / UI, and trimmed to the relevant lines before anything reaches the model. Screenshots go to a vision model only if you turn that on. Lumi's own window is excluded from captures |
 | Typing | "type the answer", "type the code", "copy the answer", "scroll down", or the Type / Copy buttons on any answer or code block. Lumi always shows a confirmation naming the target window, types only while that exact window has focus, and stops on **Ctrl+Alt+X**. There is no click, delete or submit automation |
 | AI | Ollama (default `qwen2.5:1.5b`), any OpenAI-compatible server (llama.cpp, LM Studio, OpenAI, Groq, OpenRouter) or Anthropic. Includes small/large model routing, token budget, an extractive summary of older turns, response cache, streaming, temperature and usage tracking |
@@ -28,7 +32,7 @@ Per-component hardware needs are in [docs/ARCHITECTURE.md §8](docs/ARCHITECTURE
 
 ## Install (end users)
 
-1. Run `Lumi_0.1.0_x64-setup.exe`. It installs per-user, with no admin rights needed.
+1. Run `Lumi_0.2.0_x64-setup.exe`. It installs per-user, with no admin rights needed.
 2. Start Lumi. On first run, open **Settings → Voice** and click **Install** for speech recognition and the Piper voice. This is a one-time download of about 150 MB from the official whisper.cpp and Piper releases. Typing to Lumi works immediately, before the download.
 3. For local AI, install Ollama and run `ollama pull qwen2.5:1.5b`. To use a cloud provider instead, choose it in **Settings → AI** and paste your API key.
 
@@ -43,7 +47,7 @@ npm run tauri dev     # development
 npm run tauri build   # release exe + NSIS installer
 ```
 
-Output: `src-tauri\target\release\lumi.exe` and `src-tauri\target\release\bundle\nsis\Lumi_0.1.0_x64-setup.exe`.
+Output: `src-tauri\target\release\lumi.exe` and `src-tauri\target\release\bundle\nsis\Lumi_0.2.0_x64-setup.exe`.
 
 Tests:
 

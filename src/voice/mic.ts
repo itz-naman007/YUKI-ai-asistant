@@ -3,7 +3,7 @@ const RATE = 16000;
 
 export interface VoiceCallbacks {
   onSpeechStart?: () => void;
-  onUtterance: (wav: Uint8Array, seconds: number) => void;
+  onUtterance: (wav: Uint8Array, seconds: number, pushToTalk: boolean) => void;
   onLevel?: (level: number) => void;
   onOpenChange?: (open: boolean) => void;
 }
@@ -17,6 +17,7 @@ export class VoiceInput {
   private speaking = false;
   private above = 0;
   private below = 0;
+  private voiced = 0; // frames clearly above the threshold in the current utterance
   private noise = 0.004;
   private mode: "off" | "ptt" | "vad" = "off";
   sensitivity = 0.5;
@@ -110,6 +111,7 @@ export class VoiceInput {
       }
     } else {
       this.frames.push(frame);
+      if (rms > th) this.voiced++;
       this.below = rms < th * 0.7 ? this.below + 1 : 0;
       if (this.below >= 8 || this.frames.length > 300) this.finish();
     }
@@ -117,19 +119,23 @@ export class VoiceInput {
 
   private finish() {
     const frames = this.frames;
+    const ptt = this.mode === "ptt";
+    const voiced = this.voiced;
     this.frames = [];
+    this.voiced = 0;
     this.speaking = false;
     this.above = 0;
     this.below = 0;
     const n = frames.reduce((a, f) => a + f.length, 0);
     if (n < RATE * 0.35) return; // too short to be speech
+    if (!ptt && voiced < 5) return; // hands-free: under ~0.5 s of real voice is usually a cough, click or TV
     const pcm = new Float32Array(n);
     let o = 0;
     for (const f of frames) {
       pcm.set(f, o);
       o += f.length;
     }
-    this.cb.onUtterance(encodeWav(pcm, RATE), n / RATE);
+    this.cb.onUtterance(encodeWav(pcm, RATE), n / RATE, ptt);
   }
 }
 
