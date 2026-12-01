@@ -106,3 +106,34 @@ Active engines (measured earlier, unchanged): whisper tiny.en 144 MB / base.en 2
 **For an 8 GB RAM, integrated-GPU PC:** the app itself needs ~0.3 GB. With `qwen2.5:1.5b` in Ollama (~1.5–2 GB while loaded), the total stays under ~2.5 GB. Recommended settings there: low-resource mode, tiny.en, push-to-talk or hands-free with the wake name. Hands-free with constant background speech costs CPU, because every detected utterance is transcribed.
 
 Caveat: these figures come from this development PC (12-core i5-12500H, 16 GB). I have not run Lumi on an actual 8 GB / integrated-GPU machine, so per-core percentages there will be higher, roughly in proportion to single-core speed.
+
+## 6. Custom 3D model support (bone-rigged anime models)
+
+`src/avatar/boneRig.ts` adds support for anime GLB models whose faces are driven by bones rather than blendshapes, such as Blender Auto-Rig Pro exports from Sketchfab. The first model used was `mahiro.glb` (24 MB, 817 bones, 309k triangles). Lumi keeps its own copy at `%LOCALAPPDATA%\com.lumi.studycompanion\avatars\`. On load, the rig:
+
+* **Prepares the model.** Scenery (platform, wall, blackboards) is removed using the original glTF mesh names; scene nodes are just `Object_N`, so names come from the parser associations. Legwear, which is never in frame, is hidden.
+* **Uses unlit materials.** Exports like this are "shadeless": the texture sits in the emissive slot and the base colour is black. Lumi renders that emissive texture or colour directly.
+* **Shrinks textures.** 4K textures are reduced to 1024 px (768 in low-resource mode). Private memory went from **1.8 GB → 372 MB**.
+* **Plays the model's own animations.** The rest pose ("Idel", which brings the arms down) is applied, and the 10 s "Breath" hair-sway loop plays.
+* **Drives the face from Lumi's state.** Calibrated visually against the model:
+  * jaw bone → mouth (lip-sync), +X 0.24 rad
+  * deform eyelid bones `eyelid_top.l/r` → blink, −X 0.62 rad. The `c_` controller bones don't deform after export.
+  * lip-corner bones → subtle smile (stronger values distort this model's small mouth)
+  * head and neck bones → nods, turns and tilts
+  * Eye bones don't deform this mesh, so gaze is expressed through head turns.
+* **Low-resource mode** hides the inverted-hull outline meshes, which halves the triangles (138k drawn).
+* **Fix:** the release CSP now allows `blob:` and `data:` in `connect-src`. three.js fetches embedded GLB textures from blob URLs; without this the model rendered white in release builds only.
+
+Measured (release build, same PC as §5):
+
+| State | CPU, % of one core | Private memory |
+|---|---|---|
+| Idle, normal | 9.7 % | 372 MB |
+| Idle, low-resource | 9.4 % | ~250 MB (before the texture fix; lower now) |
+| Speaking | 21.6 % | 365 MB |
+
+Render time is 1.6 ms per frame, with 71 draw calls.
+
+To use another model: Settings → Avatar → *Custom 3D avatar (.glb)*. Models with ARKit/VRM blendshapes use the blendshape path; bone-rigged Auto-Rig Pro models use the bone path.
+
+Licence note: this is a fan-made model of a character from *Onii-chan wa Oshimai!*, downloaded from Sketchfab. It is fine for private use. Do not redistribute it with the app.

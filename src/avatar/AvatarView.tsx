@@ -135,6 +135,7 @@ function Avatar3D() {
       if (disposed || !canvas.current) return;
       const e = new AvatarEngine(canvas.current, quality, () => speaker.level());
       engine.current = e;
+      (window as unknown as { __engine?: AvatarEngine }).__engine = e;
       const buf = custom ? await api.readAvatarFile(custom).catch(() => undefined) : undefined;
       await e.load(buf);
     })();

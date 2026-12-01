@@ -2,6 +2,7 @@
 // and not at all when hidden. Works with the bundled avatar.glb or any GLB with ARKit/Oculus blendshapes.
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { BoneRig } from "./boneRig";
 
 export type AvatarState = "idle" | "listening" | "thinking" | "speaking";
 export type Emotion = "happy" | "neutral" | "concerned";
@@ -42,6 +43,8 @@ export class AvatarEngine {
   private saccade = { x: 0, y: 0, next: 1 };
   private nod = 0;
   frames = 0;
+  bone: BoneRig | null = null;
+  facing = 1; // +1: model faces +Z (glTF convention); -1 if it was exported facing away
 
   constructor(
     private canvas: HTMLCanvasElement,
@@ -115,6 +118,18 @@ export class AvatarEngine {
       });
       this.parts.HeadPivot = head;
     }
+    // Bone-rigged anime models without blendshapes (e.g. Auto-Rig Pro exports): drive face bones.
+    this.bone?.dispose();
+    const parser = gltf.parser as unknown as { json: { meshes?: { name?: string }[] }; associations: Map<THREE.Object3D, { meshes?: number }> };
+    const nameOf = (o: THREE.Object3D) => {
+      const a = parser.associations.get(o);
+      return (a?.meshes !== undefined && parser.json.meshes?.[a.meshes]?.name) || o.name;
+    };
+    this.bone = buffer ? BoneRig.detect(this.model, gltf.animations, nameOf, this.quality === "low" ? 768 : 1024) : null;
+    if (this.bone) {
+      this.parts.HeadPivot = undefined;
+      this.bone.setLowQuality(this.quality === "low");
+    }
     this.scene.add(this.model);
     this.frame();
     this.resize();
@@ -125,6 +140,21 @@ export class AvatarEngine {
     if (!this.model) return;
     const box = new THREE.Box3().setFromObject(this.model);
     const size = box.getSize(new THREE.Vector3());
+    const head = this.bone?.headWorld();
+    if (head) {
+      // head-and-shoulders: from just above the head to the chest
+      const H = size.y;
+      const tanHalf = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+      const viewH = H * 0.4;
+      const center = new THREE.Vector3(head.x, head.y - H * 0.075, head.z);
+      const dist = Math.max((viewH / 2) / tanHalf, (H * 0.13) / (tanHalf * Math.max(0.3, this.camera.aspect)));
+      this.camera.near = dist * 0.05;
+      this.camera.far = dist * 20;
+      this.camera.updateProjectionMatrix();
+      this.camera.position.set(center.x, center.y, center.z + dist * this.facing);
+      this.camera.lookAt(center);
+      return;
+    }
     // Head-and-shoulders framing: look at the upper ~40% of the model.
     const target = new THREE.Vector3((box.min.x + box.max.x) / 2, box.max.y - size.y * 0.3, (box.min.z + box.max.z) / 2);
     // Fit the head-and-shoulders region in both directions (narrow sidebars are width-limited).
@@ -162,6 +192,7 @@ export class AvatarEngine {
   setQuality(q: Quality) {
     if (q === this.quality) return;
     this.quality = q;
+    this.bone?.setLowQuality(q === "low");
     this.renderer.setPixelRatio(q === "high" ? Math.min(window.devicePixelRatio, 1.5) : Math.min(window.devicePixelRatio, 1) * 0.75);
     this.resize();
     this.schedule();
@@ -234,6 +265,21 @@ export class AvatarEngine {
     if (s === "speaking") this.nod += (level * 0.07 - this.nod) * k(6);
     else this.nod *= 1 - k(4);
 
+    if (this.bone) {
+      this.bone.update(dt, {
+        mouth: v.mouth,
+        blink: v.blink,
+        smile: v.smile,
+        lookX: THREE.MathUtils.clamp(v.lookX / 0.025, -1, 1),
+        lookY: THREE.MathUtils.clamp(v.lookY / 0.02, -1, 1),
+        nod: Math.sin(t * 0.7) * 0.025 + v.lean + this.nod,
+        turn: Math.sin(t * 0.33) * 0.09 + (s === "thinking" ? 0.14 : 0),
+        tilt: Math.sin(t * 0.5) * 0.02 + v.tiltZ,
+        brow: v.brow / 0.025,
+      });
+      return;
+    }
+
     // ---- apply to the bundled rig ----
     const P = this.parts;
     const head = P.HeadPivot;
@@ -281,6 +327,7 @@ export class AvatarEngine {
     this.schedule();
     this.ro.disconnect();
     document.removeEventListener("visibilitychange", this.onVisibility);
+    this.bone?.dispose();
     if (this.model) disposeObject(this.model);
     this.renderer.dispose();
     this.renderer.forceContextLoss();
