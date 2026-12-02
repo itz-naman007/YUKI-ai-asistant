@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { listen } from "@tauri-apps/api/event";
 import { useStore } from "../app/store";
 import { speaker } from "../voice/speaker";
 import { api } from "../lib/ipc";
@@ -153,7 +154,14 @@ function Avatar3D() {
   useEffect(() => {
     if (engine.current) engine.current.idleFps = idleFps;
   }, [idleFps]);
-  useEffect(() => engine.current?.setEmotion(expression === "happy" ? "happy" : expression === "confused" || expression === "sad" ? "concerned" : "neutral"), [expression]);
+  useEffect(() => {
+    engine.current?.setEmotion(expression === "happy" ? "happy" : expression === "confused" || expression === "sad" ? "concerned" : "neutral");
+    engine.current?.setExpression(expression);
+  }, [expression]);
+  useEffect(() => {
+    const un = listen<[number, number]>("cursor", (ev) => engine.current?.setCursor(ev.payload[0], ev.payload[1]));
+    return () => void un.then((u) => u());
+  }, []);
   useWindowShown((shown) => engine.current?.setVisible(shown));
   return <canvas ref={canvas} className="block h-full w-full" />;
 }

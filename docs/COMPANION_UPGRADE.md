@@ -201,3 +201,11 @@ The Kokoro installer (Settings → Voice → pick a ✨ voice → Get) downloads
   * Results go into the prompt as a "[Live web results fetched today]" block, and answers show "🌐 n web result(s)".
   * Today's date is now in every prompt.
   * Verified: the request format reached Tavily (rejected with an invalid test key → graceful "can't check"), and the no-key path is graceful. **Not verified with a real key** yet.
+
+## 13. Livelier Mahiro (3D)
+
+* **Moving eyes.** The eye bones don't deform this export, so the iris moves by sliding the eyes' own copy of the eye texture (the eyelashes share the texture and stay put). Calibrated: left, right and up verified visually.
+* **Eyes and head follow your mouse.** The click-through thread also emits the cursor position relative to her face (10 Hz max, only while she's visible and the mouse moves). When the mouse is idle for 4 s she goes back to natural glances.
+* **Body:** breathing in the spine/chest bones, shoulders rising with each breath, a gentle upper-body sway.
+* **Talking:** small head tilts every couple of sentences.
+* **Moods:** happy = soft squinted eyes + smile + head tilt; thinking = looks up and aside; confused = strong head tilt; sad = head and eyes down; surprised = mouth slightly open, no blinking.

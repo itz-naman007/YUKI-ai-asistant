@@ -15,6 +15,9 @@ export interface RigInputs {
   tilt: number; // radians
   turn: number; // radians
   brow: number; // -1..1
+  squint?: number; // 0..1 happy/soft eyes (partial lid close)
+  breath?: number; // -1..1 breathing phase
+  sway?: number; // radians, gentle upper-body sway
 }
 
 type Axis = "x" | "y" | "z";
@@ -33,6 +36,9 @@ export const CALIB = {
   smile: { axis: "y" as Axis, amount: 0.005 }, // translation in bone-local units (scaled by model size)
   head: { nod: "x" as Axis, turn: "y" as Axis, tilt: "z" as Axis, sign: 1 },
   brow: { axis: "y" as Axis, amount: 0.004 },
+  irisX: 0.03, // texture-space slide of the eye texture at full gaze
+  irisY: 0.02,
+  breath: { axis: "x" as Axis, swayAxis: "y" as Axis, shoulderAxis: "z" as Axis, spine: 0.012, chest: 0.018, shoulder: 0.02 },
 };
 
 const PATTERNS: Record<string, RegExp> = {
@@ -47,6 +53,10 @@ const PATTERNS: Record<string, RegExp> = {
   smileR: /^c_lips_smiler_\d+$/i,
   browL: /^c_eyebrow_fulll_\d+$/i,
   browR: /^c_eyebrow_fullr_\d+$/i,
+  spine: /^spine_02x_\d+$/i,
+  chest: /^spine_03x_\d+$/i,
+  shoulderL: /^shoulderl_\d+$/i,
+  shoulderR: /^shoulderr_\d+$/i,
 };
 
 const SCENERY = /^(Map_|Platform|Wall|Blackboard|Floor|Ground|Plane)/i;
@@ -84,6 +94,8 @@ export class BoneRig {
   private drives: Record<string, Drive> = {};
   private mixer: THREE.AnimationMixer | null = null;
   private outlines: THREE.Object3D[] = [];
+  /** Anime-style eyes: the iris moves by sliding the eye texture (the eye bones don't deform this mesh). */
+  private eyeTex: THREE.Texture | null = null;
   private scale = 1;
   triangles = 0;
   private tmpQ = new THREE.Quaternion();
@@ -153,6 +165,16 @@ export class BoneRig {
         return b;
       });
       m.material = Array.isArray(m.material) ? unlit : unlit[0];
+      if (/(^|_)Eye_[LR](_|$)/.test(name) && !Array.isArray(m.material) && (m.material as THREE.MeshBasicMaterial).map) {
+        // give the eyes their own texture object (same image) so sliding it doesn't move the eyelashes
+        const mat = (m.material as THREE.MeshBasicMaterial).clone();
+        if (!this.eyeTex) {
+          this.eyeTex = mat.map!.clone();
+          this.eyeTex.needsUpdate = true;
+        }
+        mat.map = this.eyeTex;
+        m.material = mat;
+      }
       m.frustumCulled = false; // skinned bounds are bind-pose; avoid popping
       const g = m.geometry;
       this.triangles += (g.index ? g.index.count : g.attributes.position.count) / 3;
@@ -232,11 +254,21 @@ export class BoneRig {
       [C.head.tilt, p.tilt * 0.65],
     ]);
     this.rot("jaw", C.jaw.axis, p.mouth * C.jaw.amount);
-    const lid = Math.min(1, p.blink) * C.lid.amount;
+    const lid = Math.min(1, Math.max(p.blink, (p.squint ?? 0) * 0.35)) * C.lid.amount;
     this.rot("lidL", C.lid.axis, lid);
     this.rot("lidR", C.lid.axis, lid);
-    this.rot("eyeL", C.eyeX.axis, p.lookX * C.eyeX.amount, [[C.eyeY.axis, p.lookY * C.eyeY.amount]]);
-    this.rot("eyeR", C.eyeX.axis, p.lookX * C.eyeX.amount, [[C.eyeY.axis, p.lookY * C.eyeY.amount]]);
+    if (this.eyeTex) {
+      // positive lookX = her eyes to the viewer's right; calibrated against the Mahiro export
+      this.eyeTex.offset.set(-p.lookX * C.irisX, p.lookY * C.irisY);
+    } else {
+      this.rot("eyeL", C.eyeX.axis, p.lookX * C.eyeX.amount, [[C.eyeY.axis, p.lookY * C.eyeY.amount]]);
+      this.rot("eyeR", C.eyeX.axis, p.lookX * C.eyeX.amount, [[C.eyeY.axis, p.lookY * C.eyeY.amount]]);
+    }
+    const breathe = p.breath ?? 0;
+    this.rot("spine", C.breath.axis, breathe * C.breath.spine, [[C.breath.swayAxis, p.sway ?? 0]]);
+    this.rot("chest", C.breath.axis, breathe * C.breath.chest);
+    this.rot("shoulderL", C.breath.shoulderAxis, breathe * C.breath.shoulder);
+    this.rot("shoulderR", C.breath.shoulderAxis, -breathe * C.breath.shoulder);
     const sm = p.smile * C.smile.amount * this.scale;
     this.move("smileL", C.smile.axis, sm);
     this.move("smileR", C.smile.axis, sm);

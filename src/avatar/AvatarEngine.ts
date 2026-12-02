@@ -45,6 +45,18 @@ export class AvatarEngine {
   frames = 0;
   idleFps = 0; // from settings; 0 = built-in default
   bone: BoneRig | null = null;
+  /** Mouse position relative to her face (CSS px) and when it last moved; she follows it with eyes and head. */
+  private cursor = { x: 0, y: 0, at: 0 };
+  private expr = "neutral";
+  private gx = 0;
+  private gy = 0;
+  private gesture = { tilt: 0, until: 0, next: 0 };
+  setCursor(x: number, y: number) {
+    this.cursor = { x, y, at: performance.now() };
+  }
+  setExpression(e: string) {
+    this.expr = e;
+  }
   facing = 1; // +1: model faces +Z (glTF convention); -1 if it was exported facing away
 
   constructor(
@@ -268,16 +280,37 @@ export class AvatarEngine {
     else this.nod *= 1 - k(4);
 
     if (this.bone) {
+      const now = performance.now();
+      const e = this.expr;
+      // gaze target: the mouse if it moved in the last 4 s, else idle glances; moods override
+      const following = now - this.cursor.at < 4000;
+      let tx = following ? THREE.MathUtils.clamp(this.cursor.x / 420, -1, 1) : THREE.MathUtils.clamp(v.lookX / 0.025, -1, 1);
+      let ty = following ? THREE.MathUtils.clamp(-this.cursor.y / 320, -1, 1) : THREE.MathUtils.clamp(v.lookY / 0.02, -1, 1);
+      if (s === "thinking" || e === "thinking") [tx, ty] = [-0.6, 0.7]; // looks up and aside while thinking
+      if (s === "listening" && !following) [tx, ty] = [0, 0]; // attentive: looks at you
+      if (e === "sad") ty = -0.6;
+      this.gx += (tx - this.gx) * k(following ? 7 : 4);
+      this.gy += (ty - this.gy) * k(following ? 7 : 4);
+      // small head gestures while talking (a new tilt every couple of sentences)
+      if (s === "speaking" && t > this.gesture.next) {
+        this.gesture = { tilt: (Math.random() - 0.5) * 0.12, until: t + 1.2, next: t + 1.8 + Math.random() * 2.5 };
+      }
+      const gestureTilt = t < this.gesture.until ? this.gesture.tilt : 0;
+      const moodTilt = e === "confused" ? 0.16 : e === "happy" ? 0.08 : e === "sad" ? -0.04 : 0;
+      const moodNod = e === "sad" ? 0.08 : e === "surprised" ? -0.06 : 0;
       this.bone.update(dt, {
-        mouth: v.mouth,
-        blink: v.blink,
-        smile: v.smile,
-        lookX: THREE.MathUtils.clamp(v.lookX / 0.025, -1, 1),
-        lookY: THREE.MathUtils.clamp(v.lookY / 0.02, -1, 1),
-        nod: Math.sin(t * 0.7) * 0.025 + v.lean + this.nod,
-        turn: Math.sin(t * 0.33) * 0.09 + (s === "thinking" ? 0.14 : 0),
-        tilt: Math.sin(t * 0.5) * 0.02 + v.tiltZ,
+        mouth: e === "surprised" ? Math.max(v.mouth, 0.35) : v.mouth,
+        blink: e === "surprised" ? 0 : v.blink,
+        smile: e === "happy" ? 1 : e === "sad" || e === "confused" ? -0.3 : v.smile,
+        squint: e === "happy" ? 1 : 0,
+        lookX: this.gx,
+        lookY: this.gy,
+        nod: Math.sin(t * 0.7) * 0.02 + v.lean + this.nod + moodNod - this.gy * 0.08,
+        turn: Math.sin(t * 0.33) * 0.06 + this.gx * 0.22 + (s === "thinking" ? 0.12 : 0),
+        tilt: Math.sin(t * 0.5) * 0.02 + v.tiltZ + moodTilt + gestureTilt,
         brow: v.brow / 0.025,
+        breath: Math.sin(t * 1.9),
+        sway: Math.sin(t * 0.42) * 0.015,
       });
       return;
     }

@@ -44,6 +44,8 @@ fn run(app: AppHandle, hwnd: isize) {
     let mut hovering = false;
     let mut last_pos: Option<(i32, i32)> = None;
     let mut pos_changed_at: Option<Instant> = None;
+    let mut last_cursor = (0.0f64, 0.0f64);
+    let mut last_cursor_emit = Instant::now();
     loop {
         let visible = unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() };
         if !visible {
@@ -61,6 +63,14 @@ fn run(app: AppHandle, hwnd: isize) {
             let scale = (unsafe { GetDpiForWindow(h) }.max(96)) as f64 / 96.0;
             let lx = (cur.x - rect.left) as f64 / scale;
             let ly = (cur.y - rect.top) as f64 / scale;
+            // where the mouse is, relative to her window centre (CSS px), so her eyes/head can follow it
+            let cx = lx - (rect.right - rect.left) as f64 / scale / 2.0;
+            let cy = ly - (rect.bottom - rect.top) as f64 / scale / 3.0; // roughly her face height
+            if (cx - last_cursor.0).abs() + (cy - last_cursor.1).abs() > 12.0 && last_cursor_emit.elapsed() > Duration::from_millis(100) {
+                last_cursor = (cx, cy);
+                last_cursor_emit = Instant::now();
+                let _ = app.emit("cursor", (cx.round(), cy.round()));
+            }
             let inside = comp.inside(lx, ly);
             if inside != hovering {
                 hovering = inside;
