@@ -107,9 +107,6 @@ export const useStore = create<Store>((set, get) => ({
 }));
 
 export const MODE_LABEL: Record<StudyMode, string> = {
-  learning: "Learning",
-  coding: "Coding",
-  revision: "Revision",
-  problem: "Problem solving",
-  lecture: "Lecture",
+  study: "Study",
+  chat: "Chat",
 };

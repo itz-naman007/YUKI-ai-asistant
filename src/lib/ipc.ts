@@ -1,7 +1,7 @@
 // Typed wrappers around the Rust commands.
 import { invoke, Channel } from "@tauri-apps/api/core";
 
-export type StudyMode = "learning" | "coding" | "revision" | "problem" | "lecture";
+export type StudyMode = "study" | "chat";
 
 export interface Settings {
   llmProvider: "ollama" | "openai" | "anthropic" | "off";
@@ -17,7 +17,7 @@ export interface Settings {
   historyTurns: number;
   allowImages: boolean;
   cacheEnabled: boolean;
-  sttModel: "tiny.en" | "base.en" | "base";
+  sttModel: "tiny.en" | "base.en" | "base" | "small.en" | "small";
   sttThreads: number;
   ttsEngine: "piper" | "system" | "off";
   piperVoice: string;
@@ -47,6 +47,15 @@ export interface Settings {
   persona: string;
   hideToTray: boolean;
   wakeWord: boolean;
+  voicePitch: number;
+  micEnabled: boolean;
+  chatPersona: string;
+  freeWill: boolean;
+  freeWillLevel: "rare" | "normal" | "chatty";
+  chatModel: string;
+  companionName: string;
+  webProvider: "off" | "tavily" | "brave";
+  screenReactions: boolean;
 }
 
 export interface Message {
@@ -66,6 +75,7 @@ export interface EnginesStatus {
   piperVoice: boolean;
   windowsOcr: boolean;
   tesseract: boolean;
+  kokoro: boolean;
   dataDir: string;
 }
 
@@ -86,6 +96,7 @@ export type ChatEvent =
       completionTokens: number;
       ms: number;
       notesUsed: number;
+      webResults: number;
     }
   | { event: "error"; message: string };
 
@@ -145,6 +156,8 @@ export interface ChatArgs {
   useImage?: boolean;
   useLarge?: boolean;
   source: string;
+  proactive?: boolean;
+  web?: boolean;
 }
 
 export const api = {
@@ -164,6 +177,8 @@ export const api = {
   setHitRegions: (regions: [number, number, number, number][]) => invoke<void>("set_hit_regions", { regions }),
   setClickThrough: (enabled: boolean) => invoke<void>("set_click_through", { enabled }),
   resetPosition: () => invoke<void>("reset_position"),
+  quitApp: () => invoke<void>("quit_app"),
+  yukiPersona: () => invoke<string>("yuki_persona"),
   ttsWarmup: () => invoke<void>("tts_warmup"),
   chatSend: (args: ChatArgs, onEvent: (e: ChatEvent) => void) => {
     const ch = new Channel<ChatEvent>();

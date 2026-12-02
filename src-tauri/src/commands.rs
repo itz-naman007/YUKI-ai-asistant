@@ -43,6 +43,7 @@ pub fn voices_installed(state: State<AppState>) -> Vec<String> {
         .map(|rd| {
             rd.filter_map(|e| e.ok())
                 .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".onnx")).map(String::from))
+                .chain(engines::kokoro_installed(&state.data_dir).then(|| "kokoro".to_string()))
                 .collect()
         })
         .unwrap_or_default()
@@ -55,8 +56,10 @@ pub fn engines_status(state: State<AppState>) -> engines::EnginesStatus {
 }
 
 #[tauri::command]
-pub async fn engines_install(state: State<'_, AppState>, component: String, on_event: Channel<engines::DownloadEvent>) -> R<()> {
-    match engines::install(&state.http, &state.data_dir, &component, &on_event).await {
+pub async fn engines_install(app: AppHandle, state: State<'_, AppState>, component: String, on_event: Channel<engines::DownloadEvent>) -> R<()> {
+    use tauri::Manager;
+    let helper = app.path().resource_dir().ok().map(|d| d.join("helpers").join("lumi-kokoro.exe")).filter(|p| p.is_file());
+    match engines::install(&state.http, &state.data_dir, &component, &on_event, helper.as_deref()).await {
         Ok(()) => {
             let _ = on_event.send(engines::DownloadEvent::Done);
             Ok(())
@@ -92,16 +95,22 @@ pub async fn stt_transcribe(state: State<'_, AppState>, request: Request<'_>) ->
 #[tauri::command]
 pub async fn tts_speak(state: State<'_, AppState>, text: String, voice: Option<String>) -> R<Response> {
     let s = Settings::load(&state.db.lock().unwrap());
-    let voice = voice.filter(|v| !v.is_empty()).unwrap_or(s.piper_voice);
-    let wav = state.tts.synth(&state.data_dir, &voice, s.speech_rate, &text).await.map_err(e)?;
+    let voice = voice.filter(|v| !v.is_empty()).unwrap_or(s.piper_voice.clone());
+    let wav = state.tts.synth(&state.data_dir, &voice, synth_rate(&s), &text).await.map_err(e)?;
     Ok(Response::new(wav))
+}
+
+/// The UI plays audio `2^(pitch/12)` times faster to raise the pitch, so Piper speaks that much slower
+/// and the tempo stays at the chosen speaking speed.
+fn synth_rate(s: &Settings) -> f32 {
+    s.speech_rate / 2f32.powf(s.voice_pitch.clamp(-4.0, 6.0) / 12.0)
 }
 
 #[tauri::command]
 pub async fn tts_warmup(state: State<'_, AppState>) -> R<()> {
     let s = Settings::load(&state.db.lock().unwrap());
     if s.tts_engine == "piper" {
-        state.tts.warmup(&state.data_dir, &s.piper_voice, s.speech_rate).await.map_err(e)?;
+        state.tts.warmup(&state.data_dir, &s.piper_voice, synth_rate(&s)).await.map_err(e)?;
     }
     Ok(())
 }
@@ -125,19 +134,25 @@ pub struct ChatArgs {
     use_large: bool,
     #[serde(default)]
     source: String,
+    /// She speaks on her own (Chat mode "free will"): `text` is an instruction, not something the user said.
+    #[serde(default)]
+    proactive: bool,
+    /// Router decided the question needs fresh, real-world info.
+    #[serde(default)]
+    web: bool,
 }
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "event")]
 pub enum ChatEvent {
     Token { text: String },
-    Done { full: String, model: String, cached: bool, prompt_tokens: i64, completion_tokens: i64, ms: u128, notes_used: usize },
+    Done { full: String, model: String, cached: bool, prompt_tokens: i64, completion_tokens: i64, ms: u128, notes_used: usize, web_results: usize },
     Error { message: String },
 }
 
 fn heavy_request(a: &ChatArgs) -> bool {
     let t = a.text.to_lowercase();
-    a.mode == "problem"
+    a.mode == "study" && ["solve", "prove", "derive"].iter().any(|k| a.text.to_lowercase().contains(k))
         || a.screen_text.as_ref().map(|s| s.len() > 2500).unwrap_or(false)
         || ["in detail", "step by step", "prove", "derive", "complex", "deep dive"].iter().any(|k| t.contains(k))
 }
@@ -153,9 +168,10 @@ pub async fn chat_send(state: State<'_, AppState>, args: ChatArgs, on_event: Cha
         let c = state.db.lock().unwrap();
         let h = db::messages(&c, args.session_id, (s.history_turns as i64 * 2 + 20).max(10)).map_err(e)?;
         let display = args.display_text.clone().unwrap_or_else(|| args.text.clone());
-        db::add_message(&c, args.session_id, "user", &display, &args.mode, &args.source).map_err(e)?;
-        let notes: Vec<String> = materials::search(&c, &args.text, 3)
-            .unwrap_or_default()
+        if !args.proactive {
+            db::add_message(&c, args.session_id, "user", &display, &args.mode, &args.source).map_err(e)?;
+        }
+        let notes: Vec<String> = if args.proactive { Vec::new() } else { materials::search(&c, &args.text, 3).unwrap_or_default() }
             .into_iter()
             .filter(|h| h.score > 1.0)
             .map(|h| format!("({}) {}", h.material, h.content))
@@ -177,14 +193,35 @@ pub async fn chat_send(state: State<'_, AppState>, args: ChatArgs, on_event: Cha
     };
     let model = if image.is_some() && !s.model_vision.is_empty() {
         s.model_vision.clone()
+    } else if args.mode == "chat" && !s.chat_model.trim().is_empty() {
+        s.chat_model.trim().to_string()
     } else if args.use_large || (s.auto_escalate && heavy_request(&args)) {
         s.model_large.clone()
     } else {
         s.model_small.clone()
     };
 
+    // Live web info for time-sensitive questions (only if a provider + key are configured).
+    let today = today_text();
+    let mut web_note = String::new();
+    let mut web_hits = 0usize;
+    if args.web && s.web_provider != "off" {
+        match secrets::get(&s.web_provider) {
+            Some(key) => match crate::web::search(&state.http, &s.web_provider, &key, &args.text).await {
+                Ok(r) => {
+                    web_hits = r.hits.len();
+                    web_note = crate::web::to_context(&r, &today);
+                }
+                Err(err) => web_note = format!("[Live web search failed: {err}. Say you could not check the latest info.]"),
+            },
+            None => web_note = "[Live web search is not set up (no API key). If the question needs current info, say you can't check right now.]".into(),
+        }
+    }
     let built = context::build(&context::Inputs {
-        persona: &s.persona,
+        name: &s.companion_name,
+        today: &today,
+        web: if web_note.is_empty() { None } else { Some(&web_note) },
+        persona: if args.mode == "chat" { &s.chat_persona } else { &s.persona },
         mode: &args.mode,
         level: &s.level,
         history: &history,
@@ -197,7 +234,8 @@ pub async fn chat_send(state: State<'_, AppState>, args: ChatArgs, on_event: Cha
     });
 
     // Response cache (only for questions that don't depend on earlier turns).
-    let cacheable = s.cache_enabled && image.is_none() && context::is_standalone(&args.text, args.screen_text.is_some());
+    // casual chat is never cached: she would repeat herself (and replies depend on her personality)
+    let cacheable = !args.proactive && !args.web && args.mode != "chat" && s.cache_enabled && image.is_none() && context::is_standalone(&args.text, args.screen_text.is_some());
     let key = context::fnv(&[
         &s.llm_provider,
         &model,
@@ -215,7 +253,7 @@ pub async fn chat_send(state: State<'_, AppState>, args: ChatArgs, on_event: Cha
             let _ = db::add_message(&c, args.session_id, "assistant", &full, &args.mode, "cache");
             let _ = db::usage_add(&c, "cache", &model, 0, 0);
             let _ = on_event.send(ChatEvent::Done {
-                full, model, cached: true, prompt_tokens: 0, completion_tokens: 0, ms: t0.elapsed().as_millis(), notes_used: notes.len(),
+                full, model, cached: true, prompt_tokens: 0, completion_tokens: 0, ms: t0.elapsed().as_millis(), notes_used: notes.len(), web_results: 0,
             });
             return Ok(());
         }
@@ -236,6 +274,8 @@ pub async fn chat_send(state: State<'_, AppState>, args: ChatArgs, on_event: Cha
         temperature: s.temperature,
         max_tokens: s.max_tokens,
         image_jpeg_b64: image,
+        // room for prompt + answer, rounded up to 1k; stays constant for a given setting (no model reloads)
+        num_ctx: (((s.context_budget + s.max_tokens + 512) as f32 / 1024.0).ceil() as u32 * 1024).clamp(4096, 16384),
     };
     let mut full = String::new();
     let res = llm::stream(
@@ -250,6 +290,9 @@ pub async fn chat_send(state: State<'_, AppState>, args: ChatArgs, on_event: Cha
     .await;
     match res {
         Ok(mut u) => {
+            if args.mode == "chat" {
+                full = context::strip_self_address(&full, &s.companion_name);
+            }
             if u.prompt == 0 {
                 u.prompt = built.prompt_tokens_est as i64;
             }
@@ -261,7 +304,8 @@ pub async fn chat_send(state: State<'_, AppState>, args: ChatArgs, on_event: Cha
                 let c = state.db.lock().unwrap();
                 if !full.trim().is_empty() {
                     let stored = if interrupted { format!("{full} …(interrupted)") } else { full.clone() };
-                    let _ = db::add_message(&c, args.session_id, "assistant", &stored, &args.mode, &s.llm_provider);
+                    let src = if args.proactive { "free-will" } else { s.llm_provider.as_str() };
+                    let _ = db::add_message(&c, args.session_id, "assistant", &stored, &args.mode, src);
                 }
                 let _ = db::usage_add(&c, &s.llm_provider, &model, u.prompt, u.completion);
                 if cacheable && !interrupted && full.len() > 20 {
@@ -271,6 +315,7 @@ pub async fn chat_send(state: State<'_, AppState>, args: ChatArgs, on_event: Cha
             let _ = on_event.send(ChatEvent::Done {
                 full, model, cached: false, prompt_tokens: u.prompt, completion_tokens: u.completion, ms: t0.elapsed().as_millis(),
                 notes_used: notes.len(),
+                web_results: web_hits,
             });
         }
         Err(err) => {
@@ -531,4 +576,32 @@ pub fn reset_position(app: AppHandle) {
             let _ = w.show();
         }
     }
+}
+
+/// Exit button: quit the whole app (closing the window alone can leave the tray process alive).
+#[tauri::command]
+pub fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
+/// The built-in "Yuki" chat personality (used to fill the Chat-mode personality box).
+#[tauri::command]
+pub fn yuki_persona() -> String {
+    crate::settings::YUKI_PERSONA.to_string()
+}
+
+/// "Wednesday, 2 December 2026" in the local time zone (Windows API, no extra crates).
+fn today_text() -> String {
+    use windows::Win32::Foundation::SYSTEMTIME;
+    use windows::Win32::System::SystemInformation::GetLocalTime;
+    let t: SYSTEMTIME = unsafe { GetLocalTime() };
+    const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    format!(
+        "{}, {} {} {}",
+        DAYS[(t.wDayOfWeek as usize) % 7],
+        t.wDay,
+        MONTHS[((t.wMonth as usize).max(1) - 1) % 12],
+        t.wYear
+    )
 }

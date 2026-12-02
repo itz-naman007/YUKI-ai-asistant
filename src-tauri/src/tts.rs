@@ -13,6 +13,15 @@ use tokio::sync::Mutex;
 
 const IDLE_SECS: u64 = 60;
 
+/// "en_US-libritts_r-medium#60" -> ("en_US-libritts_r-medium", Some(60)): one Piper process serves
+/// every speaker of a multi-speaker model.
+pub fn split_voice(spec: &str) -> (&str, Option<u32>) {
+    match spec.split_once('#') {
+        Some((m, s)) => (m, s.trim().parse().ok()),
+        None => (spec, None),
+    }
+}
+
 struct Proc {
     child: Child,
     stdin: ChildStdin,
@@ -36,7 +45,45 @@ impl Tts {
         Self { procs: Mutex::new(HashMap::new()), last_used: StdMutex::new(Instant::now()), counter: AtomicU64::new(0), out_dir }
     }
 
+    /// Kokoro (natural, expressive voices incl. anime-style Japanese speakers) via the lumi-kokoro helper.
+    async fn spawn_kokoro(&self, data: &Path) -> Result<Proc> {
+        let dir = crate::engines::kokoro_dir(data);
+        let exe = dir.join("lumi-kokoro.exe");
+        let m = dir.join("model");
+        if !exe.is_file() || !m.join("model.onnx").is_file() {
+            return Err(anyhow!("Kokoro voice engine is not installed (Settings → Voice → Get)"));
+        }
+        let threads = std::thread::available_parallelism().map(|n| (n.get() / 2).clamp(2, 8)).unwrap_or(4);
+        let mut child = tokio::process::Command::new(&exe)
+            .arg(m.join("model.onnx"))
+            .arg(m.join("voices.bin"))
+            .arg(m.join("tokens.txt"))
+            .arg(m.join("lexicon-us-en.txt"))
+            .arg(threads.to_string())
+            .arg(m.join("espeak-ng-data"))
+            .arg(m.join("dict"))
+            .current_dir(&dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(crate::stt::CREATE_NO_WINDOW)
+            .kill_on_drop(true)
+            .spawn()?;
+        let stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
+        let mut stdout = BufReader::new(child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?).lines();
+        // model load + built-in warm-up synthesis
+        match tokio::time::timeout(Duration::from_secs(90), stdout.next_line()).await {
+            Ok(Ok(Some(l))) if l.starts_with("READY") => {}
+            Ok(Ok(Some(l))) => return Err(anyhow!("kokoro: {l}")),
+            _ => return Err(anyhow!("kokoro failed to start")),
+        }
+        Ok(Proc { child, stdin, stdout, rate_key: "kokoro".into(), last_used: Instant::now() })
+    }
+
     async fn spawn(&self, data: &Path, voice: &str, rate: f32) -> Result<Proc> {
+        if voice == "kokoro" {
+            return self.spawn_kokoro(data).await;
+        }
         let exe = crate::engines::piper_exe(data);
         let model = crate::engines::piper_voice(data, voice);
         if !exe.is_file() {
@@ -67,6 +114,7 @@ impl Tts {
 
     /// Make sure the process is running (called when the user starts talking to hide model-load latency).
     pub async fn warmup(&self, data: &Path, voice: &str, rate: f32) -> Result<()> {
+        let (voice, _) = split_voice(voice);
         let mut g = self.procs.lock().await;
         self.ensure(&mut g, data, voice, rate).await?;
         *self.last_used.lock().unwrap() = Instant::now();
@@ -74,7 +122,8 @@ impl Tts {
     }
 
     async fn ensure(&self, g: &mut HashMap<String, Proc>, data: &Path, voice: &str, rate: f32) -> Result<()> {
-        if g.get(voice).map(|p| p.rate_key != rate.to_string()).unwrap_or(true) {
+        let stale = g.get(voice).map(|p| voice != "kokoro" && p.rate_key != rate.to_string()).unwrap_or(true);
+        if stale {
             if let Some(mut old) = g.remove(voice) {
                 let _ = old.child.kill().await;
             }
@@ -92,7 +141,8 @@ impl Tts {
         Ok(())
     }
 
-    pub async fn synth(&self, data: &Path, voice: &str, rate: f32, text: &str) -> Result<Vec<u8>> {
+    pub async fn synth(&self, data: &Path, voice_spec: &str, rate: f32, text: &str) -> Result<Vec<u8>> {
+        let (voice, speaker) = split_voice(voice_spec);
         let text = text.trim();
         if text.is_empty() {
             return Err(anyhow!("empty text"));
@@ -105,11 +155,22 @@ impl Tts {
             p.last_used = Instant::now();
             let n = self.counter.fetch_add(1, Ordering::Relaxed);
             let out = self.out_dir.join(format!("s{}-{n}.wav", std::process::id()));
-            let line = serde_json::json!({ "text": text, "output_file": out.to_string_lossy() }).to_string() + "\n";
+            let line = if voice == "kokoro" {
+                // tab-separated protocol of lumi-kokoro; speed is per request
+                let clean: String = text.chars().map(|c| if c == '\t' || c == '\n' || c == '\r' { ' ' } else { c }).collect();
+                format!("{}\t{:.3}\t{}\t{}\n", speaker.unwrap_or(37), rate.clamp(0.5, 2.0), out.to_string_lossy(), clean)
+            } else {
+                let mut req = serde_json::json!({ "text": text, "output_file": out.to_string_lossy() });
+                if let Some(sid) = speaker {
+                    req["speaker_id"] = serde_json::json!(sid);
+                }
+                req.to_string() + "\n"
+            };
             let res: Result<()> = async {
                 p.stdin.write_all(line.as_bytes()).await?;
                 p.stdin.flush().await?;
                 match tokio::time::timeout(Duration::from_secs(30), p.stdout.next_line()).await {
+                    Ok(Ok(Some(l))) if l.starts_with("ERR") => Err(anyhow!("tts: {l}")),
                     Ok(Ok(Some(_))) => Ok(()),
                     Ok(Ok(None)) => Err(anyhow!("piper exited")),
                     Ok(Err(e)) => Err(e.into()),
@@ -147,7 +208,8 @@ impl Tts {
         if let Ok(mut g) = self.procs.try_lock() {
             let idle: Vec<String> = g
                 .iter()
-                .filter(|(_, p)| p.last_used.elapsed() > Duration::from_secs(IDLE_SECS))
+                // Kokoro reloads in ~4 s and uses ~540 MB: keep it warm for a whole conversation
+                .filter(|(k, p)| p.last_used.elapsed() > Duration::from_secs(if k.as_str() == "kokoro" { 300 } else { IDLE_SECS }))
                 .map(|(k, _)| k.clone())
                 .collect();
             for k in idle {

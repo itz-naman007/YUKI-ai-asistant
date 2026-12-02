@@ -43,6 +43,7 @@ export class AvatarEngine {
   private saccade = { x: 0, y: 0, next: 1 };
   private nod = 0;
   frames = 0;
+  idleFps = 0; // from settings; 0 = built-in default
   bone: BoneRig | null = null;
   facing = 1; // +1: model faces +Z (glTF convention); -1 if it was exported facing away
 
@@ -125,7 +126,7 @@ export class AvatarEngine {
       const a = parser.associations.get(o);
       return (a?.meshes !== undefined && parser.json.meshes?.[a.meshes]?.name) || o.name;
     };
-    this.bone = buffer ? BoneRig.detect(this.model, gltf.animations, nameOf, this.quality === "low" ? 768 : 1024) : null;
+    this.bone = buffer ? BoneRig.detect(this.model, gltf.animations, nameOf, this.quality === "low" ? 768 : 2048) : null;
     if (this.bone) {
       this.parts.HeadPivot = undefined;
       this.bone.setLowQuality(this.quality === "low");
@@ -204,7 +205,8 @@ export class AvatarEngine {
     if (this.raf !== null) cancelAnimationFrame(this.raf);
     this.timer = this.raf = null;
     if (!this.visible || document.hidden || !this.model) return;
-    const fps = FPS[this.state][this.quality === "high" ? 0 : 1];
+    const base = FPS[this.state][this.quality === "high" ? 0 : 1];
+    const fps = this.state === "idle" && this.idleFps ? (this.quality === "high" ? this.idleFps : Math.max(4, Math.round(this.idleFps * 0.6))) : base;
     const tick = () => {
       this.raf = requestAnimationFrame(() => {
         this.update();

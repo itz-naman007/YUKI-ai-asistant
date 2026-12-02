@@ -8,6 +8,7 @@ import { toPlainNotes } from "../brain/speech";
 
 const SOURCE_BADGE: Record<string, string> = {
   local: "⚡ local",
+  "free-will": "💭 on her own",
   cache: "↺ cached",
   voice: "🎙",
 };

@@ -135,6 +135,7 @@ function Avatar3D() {
       if (disposed || !canvas.current) return;
       const e = new AvatarEngine(canvas.current, quality, () => speaker.level());
       engine.current = e;
+      e.idleFps = useStore.getState().settings?.idleFps ?? 12;
       (window as unknown as { __engine?: AvatarEngine }).__engine = e;
       const buf = custom ? await api.readAvatarFile(custom).catch(() => undefined) : undefined;
       await e.load(buf);
@@ -148,6 +149,10 @@ function Avatar3D() {
   }, [custom]);
   useEffect(() => engine.current?.setState(rigState(status) as AvatarState), [status]);
   useEffect(() => engine.current?.setQuality(quality), [quality]);
+  const idleFps = useStore((s) => s.settings?.idleFps ?? 12);
+  useEffect(() => {
+    if (engine.current) engine.current.idleFps = idleFps;
+  }, [idleFps]);
   useEffect(() => engine.current?.setEmotion(expression === "happy" ? "happy" : expression === "confused" || expression === "sad" ? "concerned" : "neutral"), [expression]);
   useWindowShown((shown) => engine.current?.setVisible(shown));
   return <canvas ref={canvas} className="block h-full w-full" />;

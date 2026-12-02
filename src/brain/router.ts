@@ -20,7 +20,8 @@ export type Command =
   | { type: "lecture"; on: boolean }
   | { type: "searchNotes"; query: string }
   | { type: "handsFree"; on: boolean }
-  | { type: "quality"; low: boolean };
+  | { type: "quality"; low: boolean }
+  | { type: "micOff" };
 
 export type PostAction = "type" | "flashcards" | null;
 
@@ -35,36 +36,37 @@ export type Route =
       mode?: StudyMode;
       postAction: PostAction;
       prompt?: string; // rewritten prompt for the model (defaults to the user's words)
+      web: boolean; // needs live info from the internet
     };
 
 export interface RouteContext {
   screenShared: boolean;
   hasLastAnswer: boolean;
   lastAnswerHasCode: boolean;
+  name?: string; // her name
   mode: StudyMode;
   now?: Date;
 }
 
 const MODES: Record<string, StudyMode> = {
-  learning: "learning",
-  learn: "learning",
-  coding: "coding",
-  code: "coding",
-  programming: "coding",
-  revision: "revision",
-  revise: "revision",
-  review: "revision",
-  problem: "problem",
-  "problem solving": "problem",
-  "problem-solving": "problem",
-  lecture: "lecture",
+  study: "study",
+  studying: "study",
+  tutor: "study",
+  learning: "study",
+  chat: "chat",
+  "chit chat": "chat",
+  "chit-chat": "chat",
+  chitchat: "chat",
+  casual: "chat",
+  friend: "chat",
+  free: "chat",
 };
 
 export const HELP_TEXT = `Here's what I can do:
 • **Talk**: hold the mic button (or the push-to-talk hotkey shown under it) and ask anything. Turn on hands-free in Settings.
 • **See your screen**: say "share my screen", then ask "why is this code giving an error?" or "summarize this page".
 • **Type for you**: "type the answer", "type the code", "copy the answer" — I always ask before typing. Ctrl+Alt+X stops everything.
-• **Study**: switch to learning, coding, revision, problem-solving or lecture mode; "make flashcards about photosynthesis"; "review my flashcards"; "search my notes for recursion".
+• **Modes**: "study mode" (tutor) or "chat mode" (just talk). Study tools work in both: "make flashcards about photosynthesis", "review my flashcards", "search my notes for recursion".
 • **Quick stuff** (no AI needed): maths like "what is 17% of 240", time and date, mute, stop, hide avatar, clear chat.`;
 
 function norm(t: string) {
@@ -78,6 +80,9 @@ function norm(t: string) {
 
 const SCREEN_REF =
   /\b(screen|on my (display|monitor)|this (code|error|page|diagram|picture|image|chart|graph|question|problem|slide|lecture|document|pdf|website|site|function|file|equation|exercise|output|program|text|paragraph|window)|what('?s| is) happening|what am i (looking at|reading|seeing)|what should i do next|this one|here on)\b/;
+/** Questions whose answer depends on the present day: send them through live web search when configured. */
+const WEB_REF =
+  /\b(latest|newest|today'?s?|tonight|yesterday|current(ly)?|right now|these days|recent(ly)?|news|headlines|this (week|month|year)|20(2[5-9]|3\d)|price of|stock|share price|weather|forecast|score|who won|match|election|president|prime minister|chief minister|ceo of|released|release date|trending|live|update[sd]?|announced)\b/;
 const VISUAL_REF = /\b(diagram|picture|image|chart|graph|figure|drawing|photo|illustration|layout|look like|looks like|colou?r)\b/;
 
 export function route(raw: string, ctx: RouteContext): Route {
@@ -118,7 +123,7 @@ export function route(raw: string, ctx: RouteContext): Route {
   const modeM = /^(switch|change|go|set)( (to|into))? (\w[\w -]*?) mode$|^(\w[\w -]*?) mode( on| please)?$/.exec(t);
   if (modeM) {
     const name = (modeM[4] || modeM[5] || "").trim();
-    if (MODES[name]) return cmd({ type: "mode", mode: MODES[name] }, `Switched to ${MODES[name] === "problem" ? "problem-solving" : MODES[name]} mode.`);
+    if (MODES[name]) return cmd({ type: "mode", mode: MODES[name] }, MODES[name] === "chat" ? "Chat mode! Let's just talk~" : "Study mode. What are we learning?");
   }
   if (/^(review|practi[sc]e|study|quiz me on|test me on) (my )?flash ?cards$|^flash ?cards? review$/.test(t)) return cmd({ type: "cards" }, "");
   if (/^(start|begin) (taking )?(lecture )?(notes|capture|lecture capture|lecture notes)$|^lecture capture on$/.test(t))
@@ -129,6 +134,8 @@ export function route(raw: string, ctx: RouteContext): Route {
   if (search) return cmd({ type: "searchNotes", query: (search[3] || search[10] || "").trim() }, "");
   if (/^(turn on|enable|start) hands[- ]?free( mode)?$|^(always listen|keep listening)$/.test(t)) return cmd({ type: "handsFree", on: true }, "Hands-free on. I'm listening.");
   if (/^(turn off|disable|stop) hands[- ]?free( mode)?$|^(stop listening)$/.test(t)) return cmd({ type: "handsFree", on: false }, "Hands-free off.");
+  if (/^(turn off|switch off|disable|mute) (the |your |my )?(mic|microphone)$|^(mic|microphone) off$/.test(t))
+    return cmd({ type: "micOff" }, "Microphone off. Turn it back on with the mic-power button.");
   if (/^(low|performance|battery|power saving) (mode|quality)( on)?$|^(enable|turn on) low (performance|quality) mode$/.test(t))
     return cmd({ type: "quality", low: true }, "Low-performance mode on.");
 
@@ -141,7 +148,13 @@ export function route(raw: string, ctx: RouteContext): Route {
 
   // ---------- Layer 2: local answers ----------
   if (/^(hi|hello|hey|hiya|yo|good (morning|afternoon|evening)|hey there|hello there)( lumi)?$/.test(t))
-    return { kind: "local", reply: pick(["Hi! What are we studying today?", "Hello! Ready when you are.", "Hey! Ask me anything, or share your screen and I'll take a look."]) };
+    return {
+      kind: "local",
+      reply:
+        ctx.mode === "chat"
+          ? pick(["Hiii! How's your day going?", "Hey you~ What's up?", "Hello! I was getting bored, talk to me!"])
+          : pick(["Hi! What are we studying today?", "Hello! Ready when you are.", "Hey! Ask me anything, or share your screen and I'll take a look."]),
+    };
   if (/^(thanks|thank you|thank you so much|thx|cheers|great|awesome|perfect|got it|ok(ay)?|cool)( lumi)?$/.test(t))
     return { kind: "local", reply: pick(["You're welcome!", "Anytime. What's next?", "Glad that helped!"]) };
   if (/^(help|what can you do|how do (i|you) use (you|this)|commands|what are your commands)$/.test(t)) return { kind: "local", reply: HELP_TEXT };
@@ -150,12 +163,27 @@ export function route(raw: string, ctx: RouteContext): Route {
     return { kind: "local", reply: `It's ${now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.` };
   if (/^what('?s| is) (the |today'?s )?date|^what day is (it|today)|^today'?s date$/.test(t))
     return { kind: "local", reply: `Today is ${now.toLocaleDateString([], { weekday: "long", year: "numeric", month: "long", day: "numeric" })}.` };
-  if (/^(who are you|what('?s| is) your name|what are you)$/.test(t))
-    return { kind: "local", reply: "I'm Lumi, your study companion. I run mostly on your own computer, and I only look at your screen when you share it." };
+  if (/^(who are you|what('?s| is) your name|what are you|tell me your name)$/.test(t)) {
+    const n = ctx.name || "Lumi";
+    return {
+      kind: "local",
+      reply:
+        ctx.mode === "chat"
+          ? pick([`It's me, ${n}. Did you forget already?`, `I'm ${n}... yours, remember?`])
+          : `I'm ${n}, your study companion. I run mostly on your own computer, and I only look at your screen when you share it.`,
+    };
+  }
   const calc = tryCalculate(t);
   if (calc) return { kind: "local", reply: `${calc.expr.replace(/\s+/g, " ")} = **${formatNumber(calc.value)}**` };
 
   // ---------- Layer 3: LLM ----------
+  // explicit web search: "search the web for X", "look up X online", "google X"
+  const webAsk = /^(search|look up|check|find)( the)? (web|internet|online|google)( for| about)? (.+)$|^(google|look up) (.+?)( online)?$|^(search|look up) (.+) (online|on the web|on the internet)$/.exec(t);
+  if (webAsk) {
+    const q = (webAsk[5] || webAsk[7] || webAsk[10] || "").trim();
+    if (q) return { kind: "llm", needsScreen: false, needsImage: false, useLecture: false, postAction: null, prompt: q, web: true };
+  }
+  const web = WEB_REF.test(t);
   const screenRef = SCREEN_REF.test(t);
   const needsScreen = screenRef || (ctx.screenShared && /\b(this|here|it)\b/.test(t));
   const needsImage = needsScreen && VISUAL_REF.test(t);
@@ -164,22 +192,23 @@ export function route(raw: string, ctx: RouteContext): Route {
   let prompt: string | undefined;
 
   if (/\bflash ?cards?\b/.test(t) && /\b(make|create|generate|give|write|build)\b/.test(t)) {
-    mode = "revision";
+    mode = "study";
     postAction = "flashcards";
     prompt = `${raw.trim()}\n\nOutput 6-10 flashcards, one per line, exactly in the form "Q: question | A: answer". No other text.`;
   } else if (/\b(and|then) (type|write|put) (it|them|the notes|the answer|that)\b|\btype (the|these|my) notes\b/.test(t)) {
     postAction = "type";
   } else if (/^(write|type|code|generate|create)\b.*\b(code|function|program|script|class|snippet|method)\b/.test(t)) {
-    mode = "coding";
+    mode = "study";
     postAction = /\b(type|in(to)? my (editor|ide|file))\b/.test(t) ? "type" : null;
   }
   const useLecture = /\b(summari[sz]e|notes? (on|for|from)|key points of|recap)\b.*\b(lecture|class|talk|video)\b/.test(t);
-  if (useLecture) mode = "lecture";
-  if (!mode && /\b(error|bug|exception|traceback|debug|doesn'?t (work|compile|run)|not working|compile)\b/.test(t)) mode = "coding";
-  if (!mode && /\b(quiz me|test me|practice questions|revision notes|summari[sz]e my notes)\b/.test(t)) mode = "revision";
-  if (!mode && /\b(hint|help me solve|how do i solve|solve this|work out)\b/.test(t)) mode = "problem";
+  // Clearly study-type requests get the tutor prompt even in Chat mode (just for that answer).
+  if (useLecture) mode = "study";
+  if (!mode && /\b(error|bug|exception|traceback|debug|doesn'?t (work|compile|run)|not working|compile)\b/.test(t)) mode = "study";
+  if (!mode && /\b(quiz me|test me|practice questions|revision notes|summari[sz]e my notes)\b/.test(t)) mode = "study";
+  if (!mode && /\b(hint|help me solve|how do i solve|solve this|work out|explain)\b/.test(t)) mode = "study";
 
-  return { kind: "llm", needsScreen, needsImage, useLecture, mode, postAction, prompt };
+  return { kind: "llm", needsScreen, needsImage, useLecture, mode, postAction, prompt, web: web && !needsScreen };
 }
 
 function pick<T>(a: T[]): T {

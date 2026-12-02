@@ -137,3 +137,67 @@ Render time is 1.6 ms per frame, with 71 draw calls.
 To use another model: Settings → Avatar → *Custom 3D avatar (.glb)*. Models with ARKit/VRM blendshapes use the blendshape path; bone-rigged Auto-Rig Pro models use the bone path.
 
 Licence note: this is a fan-made model of a character from *Onii-chan wa Oshimai!*, downloaded from Sketchfab. It is fine for private use. Do not redistribute it with the app.
+
+## 7. Anime-girl voice
+
+* **Tried Kokoro-82M** (int8, via sherpa-onnx), whose Japanese girl voices `jf_alpha`/`jf_nezumi` really do sound anime (277/238 Hz). It was rejected for real-time use: CPU synthesis ran **slower than real time** on this i5-12500H (RTF 1.1–1.7; 8–12 threads didn't help). That would mean gaps between sentences, and it would be worse on an 8 GB laptop.
+* **Chosen instead:** Piper `en_US-libritts_r-medium` (78 MB, ~900 speakers in one model). I scanned 60 speakers by median pitch and checked the top 9 with whisper; all were 100% intelligible. Presets: **Hana = speaker 60 (272 Hz, default)**, Yui = 150 (269 Hz), Mika = 765 (251 Hz). Voice specs use `model#speaker`, and one Piper process serves every speaker.
+* **"Voice style" (anime pitch):** playback is sped up by 2^(n/12), which raises pitch *and* formants for a brighter, younger timbre. Piper is asked to speak slower by the same factor to compensate. It costs nothing extra. Presets: Natural 0, Soft anime +1.5, **Anime +2.5 (selected)**, Extra cute +4. Lip-sync is unaffected.
+* Synthesis is ~0.9 s per sentence (RTF ≈ 0.2), so streaming stays gap-free.
+
+## 8. Fixes: controls and push-to-talk
+
+* **Bug:** Minimize, Exit and the mic button often did nothing. They sit on top of the character, and pressing the character starts a window drag after 4 px of movement, so a slightly shaky click became a drag and the click was lost. Holding the mic also triggered drags.
+  **Fix:** presses on buttons, inputs and panels never start a drag, and the drag threshold is now 6 px. Verified with real mouse clicks that include a 3 px wobble: Minimize works, and a 1.5 s mic hold with wobble no longer moves the window.
+* **Exit** now calls `quit_app` (`app.exit`) instead of closing the window, so no tray process lingers. Verified: 0 processes after one click.
+* **Tap-to-talk:** a short tap (<350 ms) on the mic, or on the hotkey, keeps listening until you stop talking (0.8 s of silence), then sends. Tap again to send immediately. With no speech for 7 s it quietly stops. Holding still works as push-to-talk.
+
+## 9. Upgrades for a 16 GB / RTX 3050 PC
+
+| Upgrade | Result (measured) |
+|---|---|
+| **Kokoro voice engine** (`helpers/lumi-kokoro.c` + sherpa-onnx v1.13.8, fp32 model) | Natural, expressive voices, including Japanese anime-style speakers (Aiko = jf_alpha #37 default, Nezumi #39, Tebukuro #40) and English ones (Sky, Bella, Nicole). One warm process: first sentence ~4.3 s (load + built-in warm-up, overlapped by pre-warming when you start talking), then **RTF ≈ 0.3** (1.8 s for 5.9 s of audio). ~540 MB RAM while warm, freed after 5 min idle. All test sentences fully intelligible (whisper check). |
+| GPU Kokoro (tested, not used) | fp32 on CUDA reached RTF 0.33 vs 0.50 on CPU: a small gain. It needs ~1 GB of CUDA/cuDNN libraries and competes with Ollama for 4 GB of VRAM. int8 is *slower* on GPU (its quantized ops fall back to CPU). |
+| Why sherpa-onnx **v1.13.8**, not v2 | v2 dropped espeak; words not in the lexicon ("Lumi", "Dijkstra's") were **silently skipped**. v1.13.8 pronounces them. |
+| **Speech recognition `small.en`** | Exact transcripts; 2.7–2.9 s per sentence at 8 threads (base.en: 1.1 s). `small` (multilingual) is also available for Hinglish. |
+| **Smoother avatar** | 2048 px textures in normal quality; the idle frame rate follows the setting (24 fps). |
+| **Longer memory and answers** | Prompt budget 5,000 tokens, 10 recent turns, answers up to 900 tokens; Ollama context window sized to fit (7,168, constant, so no per-request reloads). |
+
+The Kokoro installer (Settings → Voice → pick a ✨ voice → Get) downloads the sherpa-onnx runtime (25 MB) and the model (333 MB) and extracts them with Windows' built-in `tar`. The helper exe ships inside the installer. The installer build is still verified to contain no personal information.
+
+## 10. Mic power switch and two modes
+
+* **Mic power button** (floating controls, Settings → Voice → Microphone, or say "mic off"). This is a master switch: the audio stream is fully closed, hands-free stops, and push-to-talk and the hotkey are refused with a hint. A "Mic off" chip stays visible. Turning it back on restores hands-free if that was enabled. Verified with real clicks.
+* **Modes reduced from five to two** (toggle button in the floating controls, the picker in the panel, or say "study mode" / "chat mode"):
+  * **Study**: one tutor prompt that merges the old Learning, Coding, Revision, Problem-solving (hints first) and Lecture behaviours.
+  * **Chat**: casual friend-style conversation using its own personality setting (*Settings → AI → Chat-mode personality*; empty = built-in cheerful companion). The prompt includes a short example exchange, because the small local model otherwise slips back into "assistant" phrasing.
+  * Old saved modes map to Study automatically. In Chat mode, clearly study-type requests (errors, flashcards, code, "explain…", lectures) still get the tutor prompt for that one answer. Screen reading, typing, flashcards and notes work in both modes.
+* **Next:** your custom Chat personality and "free will" (Lumi reacting and starting conversations on her own in Chat mode).
+
+## 11. Chat mode: "Yuki" personality and free will
+
+* **Yuki preset** (Settings → AI → *Use "Yuki"*): an adult (21) girlfriend companion who is quiet, elegant, affectionate, perceptive of moods, and playful and flirty when alone; romantic but not sexually explicit. She speaks only in first-person dialogue with no asterisks or action descriptions, which suits TTS. It applies to Chat mode only. "Yuki" also works as a hands-free wake word.
+  The user's draft asked for a high-school character with explicit sexual content. That part was not implemented; the rest of the character was kept.
+* **Free will** (Chat mode, on by default, "Rarely / Sometimes / Chatty" = ~15 / 7 / 3 min):
+  * A time-of-day greeting when she appears.
+  * Spontaneous lines after you've been quiet: about half canned (no AI call), half a short LLM line using a `proactive` request (no fake user message saved, no note search, no cache).
+  * It only fires when she is idle and visible and no dialog is open. Limited to 6 per hour. Any input pushes the timer back.
+  * After her own lines she does *not* open a no-wake-word window: during testing, background audio slipped into that window.
+* **Chat-mode model** setting (set to `qwen2.5:3b` here): it follows the personality far better than 1.5B, at ~0.3–0.4 s per reply on the RTX 3050. Study mode keeps the small model.
+* Chat replies are never cached. Previously, cached answers from before the personality change were returned.
+
+## 12. Her name, resizing, screen reactions, live web info
+
+* **Name fix.** The model had been addressing the *user* as "Yuki", and a built-in reply still said "I'm Lumi". Her name is now a setting (*Settings → AI → Her name*, set to **Yuki**) used in:
+  * every prompt ("Your name is Yuki… never call the user by your own name"),
+  * her self-introductions,
+  * the hands-free wake word.
+
+  A backend and frontend filter also removes vocative self-address ("Oh, Yuki, …" → "Oh, …") before anything is shown, spoken or saved. Verified on live replies; unit-tested in Rust and TypeScript.
+* **Resize grip.** It appears at her top-left corner on hover: drag up-left to grow, down-right to shrink (0.6×–1.6×; the window stays anchored at the bottom-right). Verified with real mouse drags in both directions. Ctrl+scroll and the Settings slider still work.
+* **Screen reactions** (Chat mode, unmuted, screen shared; toggle in Settings → AI). The first glance comes ~40 s after sharing starts, then every 2–4 min. She uses local OCR, and only reacts when the content has changed meaningfully (line-set similarity < 0.5). Rate-limited and never while you're talking or she's busy. Verified live: shown a weekend-plan file, she commented on it and asked about the DBMS assignment.
+* **Live web info** (*Settings → Live info*): Tavily or Brave Search, with the key stored in Windows Credential Manager.
+  * The router sends time-sensitive questions ("latest", "current", news, prices, weather, "who is the PM", years 2025+) and explicit "search the web for…" through it. Only the question text is sent.
+  * Results go into the prompt as a "[Live web results fetched today]" block, and answers show "🌐 n web result(s)".
+  * Today's date is now in every prompt.
+  * Verified: the request format reached Tavily (rejected with an invalid test key → graceful "can't check"), and the no-key path is graceful. **Not verified with a real key** yet.

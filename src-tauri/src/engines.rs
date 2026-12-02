@@ -22,7 +22,58 @@ pub fn whisper_model(data: &Path, name: &str) -> PathBuf {
 pub fn piper_exe(data: &Path) -> PathBuf {
     engines_dir(data).join("piper").join("piper").join("piper.exe")
 }
+pub fn kokoro_dir(data: &Path) -> PathBuf {
+    engines_dir(data).join("kokoro")
+}
+pub fn kokoro_installed(data: &Path) -> bool {
+    let d = kokoro_dir(data);
+    d.join("lumi-kokoro.exe").is_file() && d.join("model").join("model.onnx").is_file()
+}
+/// sherpa-onnx v1.13.x keeps the espeak fallback for words missing from the lexicon (v2 drops them).
+pub const SHERPA_ZIP: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-win-x64-shared-MD-Release.tar.bz2";
+pub const KOKORO_MODEL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2";
+
+/// Extracts a .tar.bz2 with Windows' built-in bsdtar (no extra crates).
+fn untar(archive: &Path, dest: &Path) -> Result<()> {
+    std::fs::create_dir_all(dest)?;
+    let st = std::process::Command::new("tar")
+        .arg("-xjf")
+        .arg(archive)
+        .arg("-C")
+        .arg(dest)
+        .status_no_window()?;
+    if !st.success() {
+        return Err(anyhow!("could not extract {}", archive.display()));
+    }
+    Ok(())
+}
+
+trait NoWindowStatus {
+    fn status_no_window(&mut self) -> std::io::Result<std::process::ExitStatus>;
+}
+impl NoWindowStatus for std::process::Command {
+    fn status_no_window(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        use std::os::windows::process::CommandExt;
+        self.creation_flags(crate::stt::CREATE_NO_WINDOW).status()
+    }
+}
+
+fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for e in std::fs::read_dir(src)? {
+        let e = e?;
+        let to = dst.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            copy_dir(&e.path(), &to)?;
+        } else {
+            std::fs::copy(e.path(), to)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn piper_voice(data: &Path, voice: &str) -> PathBuf {
+    let voice = crate::tts::split_voice(voice).0;
     engines_dir(data).join("piper").join("voices").join(format!("{voice}.onnx"))
 }
 
@@ -30,6 +81,7 @@ fn whisper_model_url(name: &str) -> String {
     format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{name}-q5_1.bin")
 }
 fn piper_voice_url(voice: &str) -> Result<String> {
+    let voice = crate::tts::split_voice(voice).0;
     // en_US-lessac-medium -> en/en_US/lessac/medium/en_US-lessac-medium.onnx
     let parts: Vec<&str> = voice.split('-').collect();
     if parts.len() != 3 {
@@ -56,6 +108,7 @@ pub struct EnginesStatus {
     pub piper_voice: bool,
     pub windows_ocr: bool,
     pub tesseract: bool,
+    pub kokoro: bool,
     pub data_dir: String,
 }
 
@@ -67,6 +120,7 @@ pub fn status(data: &Path, stt_model: &str, voice: &str) -> EnginesStatus {
         piper_voice: piper_voice(data, voice).is_file(),
         windows_ocr: crate::ocr::windows_ocr_available(),
         tesseract: which("tesseract.exe").is_some(),
+        kokoro: kokoro_installed(data),
         data_dir: data.display().to_string(),
     }
 }
@@ -131,7 +185,13 @@ fn extract(zip_path: &Path, dest: &Path, prefix: &str, keep: impl Fn(&str) -> bo
     Ok(n)
 }
 
-pub async fn install(http: &reqwest::Client, data: &Path, component: &str, ch: &Channel<DownloadEvent>) -> Result<()> {
+pub async fn install(
+    http: &reqwest::Client,
+    data: &Path,
+    component: &str,
+    ch: &Channel<DownloadEvent>,
+    helper: Option<&Path>,
+) -> Result<()> {
     let eng = engines_dir(data);
     match component.split_once(':').unwrap_or((component, "")) {
         ("whisper-bin", _) => {
@@ -155,11 +215,43 @@ pub async fn install(http: &reqwest::Client, data: &Path, component: &str, ch: &
             let _ = std::fs::remove_file(&zip);
         }
         ("piper-voice", voice) => {
+            let voice = crate::tts::split_voice(voice).0;
             let url = piper_voice_url(voice)?;
             let dest = piper_voice(data, voice);
             download(http, &url, &dest, ch).await?;
             let json_dest = PathBuf::from(format!("{}.json", dest.display()));
             download(http, &format!("{url}.json"), &json_dest, ch).await?;
+        }
+        ("kokoro", _) => {
+            // helper exe ships with the app; runtime DLLs + model are downloaded (≈ 360 MB)
+            let helper = helper.ok_or_else(|| anyhow!("lumi-kokoro helper missing from the installation"))?;
+            let dir = kokoro_dir(data);
+            let tmp = eng.join("kokoro-tmp");
+            let _ = std::fs::remove_dir_all(&tmp);
+            let a = tmp.join("sherpa.tar.bz2");
+            download(http, SHERPA_ZIP, &a, ch).await?;
+            let b = tmp.join("kokoro.tar.bz2");
+            download(http, KOKORO_MODEL, &b, ch).await?;
+            let _ = ch.send(DownloadEvent::Extracting { file: "kokoro".into() });
+            untar(&a, &tmp)?;
+            untar(&b, &tmp)?;
+            std::fs::create_dir_all(dir.join("model"))?;
+            let sherpa = std::fs::read_dir(&tmp)?
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .find(|p| p.is_dir() && p.file_name().map(|n| n.to_string_lossy().starts_with("sherpa-onnx")).unwrap_or(false))
+                .ok_or_else(|| anyhow!("sherpa-onnx files not found"))?;
+            for dll in ["sherpa-onnx-c-api.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll"] {
+                std::fs::copy(sherpa.join("lib").join(dll), dir.join(dll))?;
+            }
+            let km = tmp.join("kokoro-multi-lang-v1_0");
+            for f in ["model.onnx", "voices.bin", "tokens.txt", "lexicon-us-en.txt", "lexicon-gb-en.txt", "LICENSE"] {
+                std::fs::copy(km.join(f), dir.join("model").join(f))?;
+            }
+            copy_dir(&km.join("espeak-ng-data"), &dir.join("model").join("espeak-ng-data"))?;
+            copy_dir(&km.join("dict"), &dir.join("model").join("dict"))?;
+            std::fs::copy(helper, dir.join("lumi-kokoro.exe"))?;
+            let _ = std::fs::remove_dir_all(&tmp);
         }
         _ => return Err(anyhow!("unknown component {component}")),
     }

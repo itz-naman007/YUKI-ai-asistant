@@ -149,7 +149,7 @@ function ApiKey({ provider }: { provider: string }) {
   );
 }
 
-function ModelPicker({ k, label, hint }: { k: "modelSmall" | "modelLarge" | "modelVision"; label: string; hint?: string }) {
+function ModelPicker({ k, label, hint }: { k: "modelSmall" | "modelLarge" | "modelVision" | "chatModel"; label: string; hint?: string }) {
   const s = useStore((st) => st.settings!);
   const [models, setModels] = useState<string[]>([]);
   useEffect(() => {
@@ -172,6 +172,16 @@ function ModelPicker({ k, label, hint }: { k: "modelSmall" | "modelLarge" | "mod
 }
 
 const EN_VOICES: [string, string][] = [
+  ["kokoro#37", "✨ Aiko — anime girl (Kokoro, natural) · 360 MB"],
+  ["kokoro#39", "✨ Nezumi — anime girl, playful (Kokoro)"],
+  ["kokoro#40", "✨ Tebukuro — anime girl, gentle (Kokoro)"],
+  ["kokoro#38", "✨ Gongitsune — storyteller (Kokoro)"],
+  ["kokoro#10", "✨ Sky — young, bright (Kokoro)"],
+  ["kokoro#2", "✨ Bella — warm, expressive (Kokoro)"],
+  ["kokoro#6", "✨ Nicole — soft, calm (Kokoro)"],
+  ["en_US-libritts_r-medium#60", "Hana (anime girl, bright) — 78 MB"],
+  ["en_US-libritts_r-medium#150", "Yui (anime girl, soft)"],
+  ["en_US-libritts_r-medium#765", "Mika (anime girl, lively)"],
   ["en_US-hfc_female-medium", "HFC (US female) — default"],
   ["en_US-kristin-medium", "Kristin (US female, warm)"],
   ["en_GB-jenny_dioco-medium", "Jenny (British female)"],
@@ -195,13 +205,13 @@ function VoicePicker({ k, label, voices, hint }: { k: "piperVoice" | "piperVoice
   useEffect(() => {
     void load();
   }, []);
-  const ok = installed.includes(v);
+  const ok = installed.includes(v.split("#")[0]);
   return (
     <Row label={label} hint={ok ? hint : `Not downloaded yet (~63 MB). ${hint ?? ""}`}>
       <select className="w-56" value={v} onChange={(e) => set(e.target.value)}>
         {voices.map(([id, name]) => (
           <option key={id} value={id}>
-            {installed.includes(id) ? "✓ " : ""}
+            {installed.includes(id.split("#")[0]) ? "✓ " : ""}
             {name}
           </option>
         ))}
@@ -213,7 +223,7 @@ function VoicePicker({ k, label, voices, hint }: { k: "piperVoice" | "piperVoice
           onClick={async () => {
             setBusy("…");
             try {
-              await api.enginesInstall(`piper-voice:${v}`, (e) => e.event === "progress" && setBusy(`${Math.round((e.received / (e.total || 1)) * 100)}%`));
+              await api.enginesInstall(v.startsWith("kokoro") ? "kokoro" : `piper-voice:${v}`, (e) => e.event === "progress" && setBusy(`${Math.round((e.received / (e.total || 1)) * 100)}%`));
             } catch (err) {
               useStore.getState().showToast(`Download failed: ${err}`);
             }
@@ -229,18 +239,18 @@ function VoicePicker({ k, label, voices, hint }: { k: "piperVoice" | "piperVoice
   );
 }
 
-function Persona() {
-  const [v, set] = useField("persona");
+function Persona({ k = "persona", label = "Study personality & teaching style", hint = "System prompt for Study mode. Leave empty for the built-in friendly tutor." }: { k?: "persona" | "chatPersona"; label?: string; hint?: string }) {
+  const [v, set] = useField(k);
   const [local, setLocal] = useState(v);
   useEffect(() => setLocal(v), [v]);
   return (
     <div className="py-2">
-      <div className="text-[13px]">Personality & teaching style</div>
-      <div className="mb-1.5 text-[11px] text-faint">System prompt for Lumi. Leave empty for the built-in friendly tutor.</div>
+      <div className="text-[13px]">{label}</div>
+      <div className="mb-1.5 text-[11px] text-faint">{hint}</div>
       <textarea
         rows={4}
         className="w-full resize-y text-xs"
-        placeholder="You are Lumi, a friendly, patient study companion… (built-in default)"
+        placeholder="Leave empty to use the built-in default"
         value={local}
         onChange={(e) => setLocal(e.target.value)}
         onBlur={() => local !== v && set(local)}
@@ -305,6 +315,30 @@ export function SettingsPanel() {
               <Num k="historyTurns" min={1} max={12} />
             </Row>
             <Persona />
+            <Persona k="chatPersona" label="Chat-mode personality" hint="How she talks in Chat mode. Leave empty for the built-in cheerful companion." />
+            <ModelPicker k="chatModel" label="Chat-mode model" hint="Empty = default model. A 3B model stays in character much better than 1.5B." />
+            <Row label="Her name" hint="Used when she introduces herself, in her prompts, and as a hands-free wake word.">
+              <Text k="companionName" w="w-36" />
+            </Row>
+            <Row label="Chat personality preset">
+              <button className="btn" onClick={async () => updateSettings({ chatPersona: await api.yukiPersona() })}>
+                Use “Yuki” (girlfriend)
+              </button>
+            </Row>
+            <Row label="React to my shared screen (Chat mode)" hint="When she's unmuted and you share your screen, she glances every few minutes (local OCR) and comments when something new is on it.">
+              <Toggle k="screenReactions" />
+            </Row>
+            <Row label="She talks on her own (Chat mode)" hint="Starts conversations, checks on you, says hello. Never interrupts; quiet while minimised.">
+              <Toggle k="freeWill" />
+              <Select
+                k="freeWillLevel"
+                options={[
+                  ["rare", "Rarely (~15 min)"],
+                  ["normal", "Sometimes (~7 min)"],
+                  ["chatty", "Chatty (~3 min)"],
+                ]}
+              />
+            </Row>
             <Row label="Cache repeated questions">
               <Toggle k="cacheEnabled" />
               <button className="btn" onClick={() => api.cacheClear().then(() => showToast("Cache cleared."))}>
@@ -361,6 +395,20 @@ export function SettingsPanel() {
         </Row>
       </Section>
 
+      <Section title="Live info (internet)">
+        <Row label="Web search for current questions" hint="News, “latest…”, prices, weather, who-is-currently… Only the question is sent, and only when needed. Tavily: 1,000 free searches/month (tavily.com). Brave: free tier (api.search.brave.com).">
+          <Select
+            k="webProvider"
+            options={[
+              ["off", "Off"],
+              ["tavily", "Tavily"],
+              ["brave", "Brave Search"],
+            ]}
+          />
+        </Row>
+        {s.webProvider !== "off" && <ApiKey provider={s.webProvider} />}
+      </Section>
+
       <Section title="Voice">
         <EngineInstaller />
         <VoicePicker k="piperVoice" label="Her voice (English)" voices={EN_VOICES} />
@@ -372,6 +420,20 @@ export function SettingsPanel() {
           <button className="btn" onClick={() => testVoice("hi")}>
             हिन्दी
           </button>
+        </Row>
+        <Row label="Voice style" hint="Anime raises pitch and brightness while keeping a natural speed.">
+          <select
+            value={String(s.voicePitch ?? 0)}
+            onChange={(e) => updateSettings({ voicePitch: Number(e.target.value) })}
+          >
+            <option value="0">Natural</option>
+            <option value="1.5">Soft anime</option>
+            <option value="2.5">Anime</option>
+            <option value="4">Extra cute</option>
+          </select>
+        </Row>
+        <Row label="Pitch (fine-tune)">
+          <Num k="voicePitch" min={-2} max={6} step={0.5} />
         </Row>
         <Row label="Volume">
           <Num k="volume" min={0} max={1} step={0.05} />
@@ -409,11 +471,16 @@ export function SettingsPanel() {
               ["tiny.en", "tiny.en (fast)"],
               ["base.en", "base.en (accurate)"],
               ["base", "base (multilingual)"],
+              ["small.en", "small.en (most accurate, ~190 MB)"],
+              ["small", "small (multilingual, best Hinglish)"],
             ]}
           />
         </Row>
         <Row label="CPU threads for speech">
           <Num k="sttThreads" min={1} max={8} />
+        </Row>
+        <Row label="Microphone" hint="Master switch. Off = mic fully released: no hands-free, no push-to-talk.">
+          <Toggle k="micEnabled" />
         </Row>
         <Row label="Hands-free listening" hint="Mic stays on and detects when you speak. Talk over her to interrupt.">
           <Toggle k="handsFree" />

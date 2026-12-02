@@ -7,7 +7,7 @@ import type { StudyMode } from "../lib/ipc";
 
 export function TitleBar() {
   const layout = useStore((s) => s.settings?.layout ?? "compact");
-  const mode = useStore((s) => s.settings?.studyMode ?? "learning");
+  const mode = useStore((s) => s.settings?.studyMode ?? "study");
   const win = getCurrentWindow();
   return (
     <div data-tauri-drag-region className="flex h-10 shrink-0 items-center gap-2 px-3">
@@ -60,6 +60,7 @@ export function StatusLine({ compact = false }: { compact?: boolean }) {
   const screen = useStore((s) => s.screen);
   const lecture = useStore((s) => s.lecture);
   const handsFree = useStore((s) => s.settings?.handsFree);
+  const micDisabled = useStore((s) => s.settings?.micEnabled === false);
   return (
     <div className="flex min-h-7 flex-wrap items-center justify-center gap-1.5 px-3 text-xs">
       {!(compact && status === "idle") && (
@@ -74,6 +75,11 @@ export function StatusLine({ compact = false }: { compact?: boolean }) {
           STATUS_TEXT[status]
         )}
       </span>
+      )}
+      {micDisabled && (
+        <span className="flex items-center gap-1.5 rounded-full bg-[#14122b]/80 px-2.5 py-1 text-muted ring-1 ring-white/10" title="Microphone is turned off">
+          <Icon name="micOff" size={12} /> Mic off
+        </span>
       )}
       {micOpen && (
         <span className="flex items-center gap-1.5 rounded-full bg-rose/15 px-2.5 py-1 text-[#ffd2dc]" title="Your microphone is on">

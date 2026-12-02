@@ -12,6 +12,7 @@ mod secrets;
 mod settings;
 mod stt;
 mod tts;
+mod web;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -236,6 +237,8 @@ pub fn run() {
             commands::set_hit_regions,
             commands::set_click_through,
             commands::reset_position,
+            commands::quit_app,
+            commands::yuki_persona,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Lumi");

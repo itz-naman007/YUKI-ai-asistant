@@ -22,6 +22,8 @@ pub struct LlmRequest {
     pub temperature: f32,
     pub max_tokens: u32,
     pub image_jpeg_b64: Option<String>,
+    /// Ollama context window; derived from the prompt budget + answer length.
+    pub num_ctx: u32,
 }
 
 #[derive(Default, Debug, Clone, Copy)]
@@ -72,7 +74,7 @@ pub async fn stream(
                 format!("{}/api/chat", req.base_url.trim_end_matches('/')),
                 json!({
                     "model": req.model, "messages": msgs, "stream": true, "keep_alive": "5m",
-                    "options": {"temperature": req.temperature, "num_predict": req.max_tokens, "num_ctx": 4096}
+                    "options": {"temperature": req.temperature, "num_predict": req.max_tokens, "num_ctx": req.num_ctx}
                 }),
                 vec![],
             )

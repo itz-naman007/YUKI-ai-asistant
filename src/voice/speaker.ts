@@ -8,6 +8,9 @@ export class Speaker {
   engine: Engine = "piper";
   rate = 1;
   hindiVoice = "hi_IN-priyamvada-medium";
+  /** Semitones. Audio is played faster by 2^(n/12) (synthesised slower by the same factor), which raises
+   * pitch and formants together: the brighter, younger "anime" timbre, at a natural tempo. */
+  pitch = 0;
   private gain: GainNode | null = null;
   private vol = 0.9;
   set volume(v: number) {
@@ -103,7 +106,7 @@ export class Speaker {
     await new Promise<void>((resolve) => {
       const src = ctx.createBufferSource();
       src.buffer = buf;
-      src.playbackRate.value = 1;
+      src.playbackRate.value = Math.pow(2, this.pitch / 12);
       src.connect(this.analyser!);
       src.onended = () => resolve();
       this.current = src;
@@ -118,6 +121,7 @@ export class Speaker {
       const u = new SpeechSynthesisUtterance(text);
       u.rate = this.rate;
       u.volume = this.vol;
+      u.pitch = Math.min(2, 1 + this.pitch * 0.12);
       if (/[\u0900-\u097F]/.test(text)) u.lang = "hi-IN";
       const voices = speechSynthesis.getVoices();
       // Prefer a female Windows voice (Zira/Aria/Jenny/Heera/Kalpana…).

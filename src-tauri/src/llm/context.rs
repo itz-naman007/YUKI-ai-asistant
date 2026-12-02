@@ -27,11 +27,13 @@ const BASE: &str = "Be clear and concise: short paragraphs, small concrete examp
 
 pub fn mode_prompt(mode: &str) -> &'static str {
     match mode {
-        "coding" => "Mode: coding mentor. Pinpoint the bug or concept, refer to the exact line, explain why in plain words, then show the minimal corrected code.",
-        "revision" => "Mode: revision. Produce compact bullet summaries and key terms. When asked for flashcards output one per line exactly as 'Q: question | A: answer'. When asked for practice questions, number them and put answers at the end.",
-        "problem" => "Mode: problem-solving coach. Break the problem into steps. Give ONE hint at a time and do not reveal the final answer unless the student explicitly asks for the answer or full solution.",
-        "lecture" => "Mode: lecture notes. Turn content into organised notes: a title, key points as bullets, definitions, then a two-sentence summary. Ignore menus and other UI noise in screen text.",
-        _ => "Mode: learning. Explain step by step, define difficult terms simply, give one concrete example, and finish with one short question that checks understanding.",
+        "chat" => "Mode: chat. Casual conversation, not a lesson. Talk like a close friend texting: 1-2 short sentences, react with real feeling, sometimes tease a little, often ask something back. Never sound like an assistant: never say things like 'feel free to ask', 'how can I help' or 'if you need anything'. No lists or headings.
+Example:
+User: I finally finished my assignment!
+Lumi: Yaaay, finally!! 🎉 Was it that DBMS one you kept complaining about?
+User: ugh I'm so tired
+Lumi: Aww, long day? Come rest here for a bit~ What drained you the most?",
+        _ => "Mode: study (tutor). Explain step by step in plain words with one small concrete example. For code: pinpoint the bug or concept, refer to the exact line, then show the minimal fix. For problems the student is solving: give ONE hint at a time and don't reveal the final answer unless they ask for it. For flashcards output one per line exactly as 'Q: question | A: answer'. For lecture or page content: organised notes with a title, key points and a two-sentence summary, ignoring menus and UI noise. When it helps, finish with one short question that checks understanding.",
     }
 }
 
@@ -65,6 +67,9 @@ pub struct Built {
 
 pub struct Inputs<'a> {
     pub persona: &'a str, // empty = built-in tutor persona
+    pub name: &'a str,    // her name ("Lumi", "Yuki", ...)
+    pub today: &'a str,   // e.g. "Wednesday, 2 December 2026"
+    pub web: Option<&'a str>, // live web results block
     pub mode: &'a str,
     pub level: &'a str,
     pub history: &'a [Message], // previous messages, oldest first (excludes the current user text)
@@ -77,11 +82,31 @@ pub struct Inputs<'a> {
 }
 
 pub fn build(i: &Inputs) -> Built {
-    let persona = if i.persona.trim().is_empty() { crate::settings::DEFAULT_PERSONA } else { i.persona.trim() };
-    let mut system = format!("{persona}\n{BASE}\n{}\nStudent level: {}; adjust depth and vocabulary.", mode_prompt(i.mode), i.level);
+    let name = if i.name.trim().is_empty() { "Lumi" } else { i.name.trim() };
+    let persona_owned;
+    let persona = if !i.persona.trim().is_empty() {
+        i.persona.trim()
+    } else {
+        let base = if i.mode == "chat" { crate::settings::DEFAULT_CHAT_PERSONA } else { crate::settings::DEFAULT_PERSONA };
+        persona_owned = base.replace("Lumi", name);
+        persona_owned.as_str()
+    };
+    let identity = format!(
+        "Your name is {name}. The person talking to you is the user, not {name}: never call the user by your own name. Today is {}.",
+        if i.today.is_empty() { "unknown" } else { i.today }
+    );
+    let mut system = if i.mode == "chat" {
+        format!("{persona}\n{identity}\n{}", mode_prompt(i.mode))
+    } else {
+        format!("{persona}\n{identity}\n{BASE}\n{}\nStudent level: {}; adjust depth and vocabulary.", mode_prompt(i.mode), i.level)
+    };
 
     // Current user turn, with attached context.
     let mut user = String::new();
+    if let Some(web) = i.web.filter(|w| !w.trim().is_empty()) {
+        user.push_str(&truncate_tokens(web, (i.budget * 30 / 100).max(300)));
+        user.push('\n');
+    }
     if let Some(screen) = i.screen.filter(|s| !s.trim().is_empty()) {
         let cap = (i.budget * 45 / 100).max(200);
         user.push_str(&format!(
@@ -187,7 +212,7 @@ mod tests {
             h.push(m("assistant", &"answer ".repeat(150)));
         }
         let b = build(&Inputs {
-            persona: "", mode: "learning", level: "beginner", history: &h, user_text: "And recursion?", screen: None,
+            persona: "", name: "Lumi", today: "", web: None, mode: "study", level: "beginner", history: &h, user_text: "And recursion?", screen: None,
             screen_kind: None, notes: &[], budget: 1200, max_turns: 6,
         });
         assert!(b.prompt_tokens_est <= 1300, "{}", b.prompt_tokens_est);
@@ -199,7 +224,7 @@ mod tests {
     fn screen_context_is_capped() {
         let screen = "line of code;\n".repeat(2000);
         let b = build(&Inputs {
-            persona: "", mode: "coding", level: "advanced", history: &[], user_text: "why error", screen: Some(&screen),
+            persona: "", name: "Lumi", today: "", web: None, mode: "study", level: "advanced", history: &[], user_text: "why error", screen: Some(&screen),
             screen_kind: Some("code"), notes: &[], budget: 2000, max_turns: 6,
         });
         assert!(estimate_tokens(&b.messages[0].content) < 1000);
@@ -211,5 +236,62 @@ mod tests {
         assert!(is_standalone("explain this error", true));
         assert_eq!(fnv(&["a", "b"]), fnv(&["a", "b"]));
         assert_ne!(fnv(&["ab", ""]), fnv(&["a", "b"]));
+    }
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::*;
+    #[test]
+    fn chat_and_study_prompts_differ() {
+        let inp = |mode| Inputs {
+            persona: "", name: "Yuki", today: "Monday", web: None, mode, level: "beginner", history: &[], user_text: "hi", screen: None,
+            screen_kind: None, notes: &[], budget: 2000, max_turns: 6,
+        };
+        let chat = build(&inp("chat")).system;
+        let study = build(&inp("study")).system;
+        assert!(chat.contains("Mode: chat") && !chat.contains("Student level"));
+        assert!(study.contains("Mode: study") && study.contains("Student level"));
+        assert!(chat.contains("companion"));
+        assert!(chat.contains("Your name is Yuki") && chat.contains("never call the user by your own name"));
+        assert!(!chat.contains("You are Lumi"));
+    }
+}
+
+/// Removes the model addressing the *user* by her own name ("Oh, Yuki, ..." -> "Oh, ...").
+/// Small models confuse whose name is in the system prompt; stored replies would reinforce it.
+pub fn strip_self_address(text: &str, name: &str) -> String {
+    let n = name.trim();
+    if n.is_empty() {
+        return text.to_string();
+    }
+    let mut s = text.to_string();
+    for (pat, rep) in [
+        (format!(", {n},"), ",".to_string()),
+        (format!(", {n}!"), "!".to_string()),
+        (format!(", {n}."), ".".to_string()),
+        (format!(", {n}?"), "?".to_string()),
+        (format!(" {n}, "), " ".to_string()),
+    ] {
+        s = s.replace(&pat, &rep);
+    }
+    for start in [format!("{n}, "), format!("{n}! ")] {
+        if let Some(rest) = s.strip_prefix(start.as_str()) {
+            let mut c = rest.chars();
+            s = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod name_tests {
+    #[test]
+    fn strips_vocative_self_name() {
+        let f = |t| super::strip_self_address(t, "Yuki");
+        assert_eq!(f("Oh, Yuki, sometimes you surprise me!"), "Oh, sometimes you surprise me!");
+        assert_eq!(f("I missed you, Yuki."), "I missed you.");
+        assert_eq!(f("Yuki, come here."), "Come here.");
+        assert_eq!(f("I'm Yuki and I love you."), "I'm Yuki and I love you.");
     }
 }

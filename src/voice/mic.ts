@@ -6,6 +6,8 @@ export interface VoiceCallbacks {
   onUtterance: (wav: Uint8Array, seconds: number, pushToTalk: boolean) => void;
   onLevel?: (level: number) => void;
   onOpenChange?: (open: boolean) => void;
+  /** A tap-to-talk session ended without speech (timed out or cancelled). */
+  onIdle?: () => void;
 }
 
 export class VoiceInput {
@@ -19,7 +21,9 @@ export class VoiceInput {
   private below = 0;
   private voiced = 0; // frames clearly above the threshold in the current utterance
   private noise = 0.004;
-  private mode: "off" | "ptt" | "vad" = "off";
+  private mode: "off" | "ptt" | "tap" | "vad" = "off";
+  private tapKeepOpen = false;
+  private tapStarted = 0;
   sensitivity = 0.5;
   /** Raised while the assistant itself is talking, to avoid hearing itself. */
   echoGuard = false;
@@ -77,6 +81,37 @@ export class VoiceInput {
     else await this.close();
   }
 
+  get inTap() {
+    return this.mode === "tap";
+  }
+
+  /** Tap-to-talk: a short press keeps listening until the student stops speaking (0.8 s of silence). */
+  continueAsTap(keepOpen: boolean) {
+    if (this.mode !== "ptt") return;
+    this.mode = "tap";
+    this.tapKeepOpen = keepOpen;
+    this.tapStarted = performance.now();
+    this.below = 0;
+  }
+
+  /** Second tap: send what was said so far (or cancel if nothing was said). */
+  async stopTap() {
+    if (this.mode !== "tap") return;
+    await this.endTap(this.voiced >= 2);
+  }
+
+  private async endTap(send: boolean) {
+    if (send) this.finish();
+    else {
+      this.frames = [];
+      this.voiced = 0;
+      this.speaking = false;
+      this.cb.onIdle?.();
+    }
+    if (this.tapKeepOpen) this.mode = "vad";
+    else await this.close();
+  }
+
   async startHandsFree() {
     await this.open();
     this.mode = "vad";
@@ -93,7 +128,18 @@ export class VoiceInput {
     this.cb.onLevel?.(Math.min(1, rms * 12));
     if (this.mode === "ptt") {
       this.frames.push(frame);
+      if (rms > this.threshold()) this.voiced++;
       if (this.frames.length > 600) this.finish(); // 60 s cap
+      return;
+    }
+    if (this.mode === "tap") {
+      const th = this.threshold();
+      this.frames.push(frame);
+      if (rms > th) this.voiced++;
+      this.below = rms < th * 0.7 ? this.below + 1 : 0;
+      const waited = performance.now() - this.tapStarted;
+      if ((this.voiced >= 3 && this.below >= 8) || this.frames.length > 300) void this.endTap(true);
+      else if (this.voiced < 3 && waited > 7000) void this.endTap(false); // nothing said: give up quietly
       return;
     }
     if (this.mode !== "vad") return;
@@ -119,7 +165,7 @@ export class VoiceInput {
 
   private finish() {
     const frames = this.frames;
-    const ptt = this.mode === "ptt";
+    const ptt = this.mode === "ptt" || this.mode === "tap"; // deliberate input, never noise-filtered
     const voiced = this.voiced;
     this.frames = [];
     this.voiced = 0;

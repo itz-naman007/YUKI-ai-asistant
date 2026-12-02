@@ -48,11 +48,27 @@ export const voice = new VoiceInput({
     }
   },
   onOpenChange: (open) => S().set({ micOpen: open }),
+  onIdle: () => {
+    if (S().status === "listening") S().set({ status: "idle" });
+  },
 });
+
+/** Removes her addressing the user by HER name ("Oh, Yuki, ..."); mirrors the backend filter. */
+export function stripSelfAddress(text: string, name?: string) {
+  const n = (name || "").trim();
+  if (!n) return text;
+  const e = n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text
+    .replace(new RegExp(`, ${e}([,!.?])`, "g"), (_m, p: string) => (p === "," ? "," : p))
+    .replace(new RegExp(` ${e}, `, "g"), " ")
+    .replace(new RegExp(`^${e}[,!] +(\\w)`), (_m, c: string) => c.toUpperCase());
+}
 
 /** Whisper spells the name a few ways. */
 export function mentionsLumi(text: string): boolean {
-  return /\b(hey |hi |ok |okay )?(lu+mi+e?|loo+mi+e?|lumee|loomy|lumy|lummy|lumi's)\b/i.test(text);
+  const n = (useStore.getState().settings?.companionName || "").trim();
+  if (n && new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(text)) return true;
+  return /\b(hey |hi |ok |okay )?(lu+mi+e?|loo+mi+e?|lumee|loomy|lumy|lummy|lumi's|yu+ki+|yookie|yuuki|yukki)\b/i.test(text);
 }
 /** After she answers, follow-ups within this window don't need her name. */
 let conversationUntil = 0;
@@ -64,7 +80,7 @@ export function extendConversation(ms = 20000) {
 export function isLikelyNoise(text: string): boolean {
   const words = text.trim().split(/\s+/).filter((w) => /[a-z0-9ऀ-ॿ]/i.test(w));
   if (words.length >= 3) return false;
-  const r = route(text, { screenShared: false, hasLastAnswer: true, lastAnswerHasCode: false, mode: "learning" });
+  const r = route(text, { screenShared: false, hasLastAnswer: true, lastAnswerHasCode: false, mode: "study" });
   return r.kind === "llm"; // "stop", "mute", "hello", maths etc. still work
 }
 
@@ -92,7 +108,14 @@ export async function init() {
     voice.echoGuard = a;
   };
   speaker.onError = (m) => S().showToast(m);
-  await listen<boolean>("ptt", (e) => (e.payload ? pttDown() : pttUp()));
+  await listen<boolean>("ptt", (e) => {
+    if (e.payload) {
+      if (voice.inTap) return tapStop();
+      hotkeyDownAt = performance.now();
+      return pttDown();
+    }
+    return pttUp(performance.now() - hotkeyDownAt < TAP_MS);
+  });
   await listen<boolean>("companion-hover", (e) => S().set({ hover: e.payload }));
   await listen<boolean>("click-through-changed", (e) => {
     void updateSettings({ clickThrough: e.payload });
@@ -105,10 +128,11 @@ export async function init() {
   });
   void refreshEngines();
   void api.hotkeys().then(([ptt]) => S().set({ pttKey: ptt }));
-  if (settings.handsFree) void voice.startHandsFree().catch((e) => S().showToast(`Microphone: ${e}`));
+  if (settings.handsFree && settings.micEnabled !== false) void voice.startHandsFree().catch((e) => S().showToast(`Microphone: ${e}`));
   await setWindowSize(settings);
   await getCurrentWindow().setAlwaysOnTop(settings.alwaysOnTop);
   express("happy", 2500); // a little hello when she appears
+  greetOnStart();
 }
 
 /** Shows an expression for `ms`, then the avatar falls back to the state-driven one. */
@@ -134,6 +158,7 @@ function applySettings(s: Settings) {
   speaker.rate = s.speechRate;
   speaker.volume = s.volume;
   speaker.hindiVoice = s.piperVoiceHi;
+  speaker.pitch = s.voicePitch ?? 0;
   voice.sensitivity = s.vadSensitivity;
 }
 
@@ -143,12 +168,18 @@ export async function updateSettings(p: Partial<Settings>) {
   const s = S().settings!;
   applySettings(s);
   await api.saveSettings(s);
-  if (p.handsFree !== undefined && p.handsFree !== before.handsFree) {
-    if (p.handsFree) await voice.startHandsFree().catch((e) => S().showToast(`Microphone: ${e}`));
-    else await voice.close();
+  const micOn = s.micEnabled !== false;
+  if (p.micEnabled === false && before.micEnabled !== false) {
+    interrupt();
+    await voice.close(); // fully releases the device: OS mic indicator goes off
+  } else if ((p.micEnabled === true && before.micEnabled === false) || (p.handsFree !== undefined && p.handsFree !== before.handsFree)) {
+    if (s.handsFree && micOn) await voice.startHandsFree().catch((e) => S().showToast(`Microphone: ${e}`));
+    else if (!s.handsFree) await voice.close();
   }
   if ((p.uiMode && p.uiMode !== before.uiMode) || (p.avatarScale && p.avatarScale !== before.avatarScale)) await setWindowSize(s, before);
   if (p.alwaysOnTop !== undefined) await getCurrentWindow().setAlwaysOnTop(p.alwaysOnTop);
+  if (p.studyMode !== undefined || p.freeWill !== undefined || p.freeWillLevel !== undefined) scheduleFreeWill();
+  if (p.studyMode !== undefined || p.speakResponses !== undefined || p.screenReactions !== undefined) scheduleScreenWatch(30_000);
   if (p.clickThrough !== undefined) await api.setClickThrough(p.clickThrough);
 }
 
@@ -186,6 +217,11 @@ let pttHeld = false;
 let pttOpening: Promise<void> | null = null;
 export async function pttDown() {
   if (pttHeld) return;
+  noteInteraction();
+  if (S().settings?.micEnabled === false) {
+    S().showToast("Microphone is off. Turn it on with the mic-power button.");
+    return;
+  }
   pttHeld = true;
   interrupt();
   pttOpening = voice.startPushToTalk().then(
@@ -200,12 +236,26 @@ export async function pttDown() {
   );
   await pttOpening; // pttUp() waits for this too, so a quick tap can't leave the mic open
 }
-export async function pttUp() {
+/** Release of the mic button / hotkey. A short tap switches to tap-to-talk (ends on silence). */
+export async function pttUp(asTap = false) {
   if (!pttHeld) return;
   pttHeld = false;
   if (pttOpening) await pttOpening;
+  if (asTap && voice.isOpen) {
+    voice.continueAsTap(!!S().settings?.handsFree);
+    S().showToast("Listening… I'll reply when you stop talking. Tap again to send now.");
+    return;
+  }
   await finishPtt();
 }
+
+/** Mic pressed while a tap-to-talk session is running: send what was said. */
+export function tapStop() {
+  void voice.stopTap();
+}
+
+const TAP_MS = 350;
+let hotkeyDownAt = 0;
 async function finishPtt() {
   await voice.stopPushToTalk(!!S().settings?.handsFree);
   if (S().status === "listening") S().set({ status: "idle" });
@@ -242,6 +292,7 @@ function reply(content: string, userText?: string, speakIt = true) {
 export async function handleInput(raw: string, source: "voice" | "text") {
   const text = raw.trim();
   if (!text) return;
+  noteInteraction();
   const st = S();
   const s = st.settings!;
   const last = lastAssistant();
@@ -250,6 +301,7 @@ export async function handleInput(raw: string, source: "voice" | "text") {
     hasLastAnswer: !!last,
     lastAnswerHasCode: !!extractCode(last),
     mode: s.studyMode,
+    name: s.companionName,
   });
   st.addMessage({ role: "user", content: text, source });
   if (r.kind === "command") return runCommand(r.command, r.ack, text);
@@ -340,6 +392,9 @@ async function runCommand(c: Command, ack: string, userText: string) {
     case "handsFree":
       await updateSettings({ handsFree: c.on });
       return say(ack);
+    case "micOff":
+      await updateSettings({ micEnabled: false });
+      return say(ack);
     case "quality":
       await updateSettings({ quality: "low" });
       return say(ack);
@@ -399,8 +454,9 @@ async function runLLM(text: string, r: Extract<Route, { kind: "llm" }>, source: 
   let patchQueued = false;
   const flush = () => {
     patchQueued = false;
-    S().patchMessage(id, { content: full });
-    S().set({ bubble: { text: full, at: Date.now() } });
+    const shown = mode === "chat" ? stripSelfAddress(full, s.companionName) : full;
+    S().patchMessage(id, { content: shown });
+    S().set({ bubble: { text: shown, at: Date.now() } });
   };
   let reacted = false;
 
@@ -416,6 +472,7 @@ async function runLLM(text: string, r: Extract<Route, { kind: "llm" }>, source: 
           screenKind,
           useImage,
           source,
+          web: r.web && s.webProvider !== "off",
         },
         (e) => {
           if (e.event === "token") {
@@ -429,13 +486,13 @@ async function runLLM(text: string, r: Extract<Route, { kind: "llm" }>, source: 
               const r = reactionFor(full);
               if (r) express(r, 2600);
             }
-            if (speakOn) chunker.push(e.text).forEach((t) => speaker.enqueue(t));
+            if (speakOn) chunker.push(e.text).forEach((t) => speaker.enqueue(mode === "chat" ? stripSelfAddress(t, s.companionName) : t));
           } else if (e.event === "done") {
-            full = e.full;
-            const meta = `${e.model}${e.cached ? " · cached" : ""} · ${e.promptTokens}+${e.completionTokens} tokens · ${(e.ms / 1000).toFixed(1)}s${e.notesUsed ? ` · ${e.notesUsed} note excerpt(s)` : ""}${screenText ? " · screen" : ""}`;
+            full = mode === "chat" ? stripSelfAddress(e.full, s.companionName) : e.full;
+            const meta = `${e.model}${e.cached ? " · cached" : ""} · ${e.promptTokens}+${e.completionTokens} tokens · ${(e.ms / 1000).toFixed(1)}s${e.notesUsed ? ` · ${e.notesUsed} note excerpt(s)` : ""}${e.webResults ? ` · 🌐 ${e.webResults} web result(s)` : ""}${screenText ? " · screen" : ""}`;
             S().patchMessage(id, { content: full, pending: false, meta, source: e.cached ? "cache" : s.llmProvider });
             S().set({ bubble: { text: full, at: Date.now() } });
-            if (speakOn) chunker.end().forEach((t) => speaker.enqueue(t));
+            if (speakOn) chunker.end().forEach((t) => speaker.enqueue(mode === "chat" ? stripSelfAddress(t, s.companionName) : t));
             resolve();
           } else {
             S().patchMessage(id, { content: friendlyError(e.message), pending: false, error: true });
@@ -462,7 +519,7 @@ async function runLLM(text: string, r: Extract<Route, { kind: "llm" }>, source: 
       S().showToast(`Saved ${n} flashcards to “${deck}”. Say “review my flashcards”.`);
     }
   } else if (r.postAction === "type") {
-    const code = mode === "coding" ? extractCode(full) : null;
+    const code = extractCode(full);
     await requestTyping(code ?? toPlainNotes(full), code ? "Type this code?" : "Type these notes?");
   }
 }
@@ -501,6 +558,8 @@ export async function requestTyping(text: string, title = "Type this text?") {
 export async function startSharing(src: ScreenSource) {
   S().set({ pickerOpen: false, screen: { ...S().screen, source: src, thumb: "", text: "", kind: "" } });
   await captureScreen(true);
+  lastReactedLines = new Set();
+  scheduleScreenWatch(40_000); // first glance shortly after sharing starts
 }
 
 export function stopSharing() {
@@ -557,3 +616,212 @@ export function stopLecture() {
 }
 
 export { stripMarkdown };
+
+// ---------------- free will (Chat mode): she talks on her own ----------------
+// Cheap by design: about half the lines are canned (no LLM), the rest are one short LLM call.
+// Never interrupts: only fires when idle, visible, not listening/thinking/speaking and no dialog is open.
+const FREE_WILL_MINUTES: Record<string, number> = { rare: 15, normal: 7, chatty: 3 };
+const OWN_LINES = {
+  any: [
+    "Hey... you've gone a little quiet. Is everything okay?",
+    "I was just thinking about you.",
+    "Don't forget to drink some water, okay?",
+    "Hmm, I'm a little bored. Will you talk to me for a bit?",
+    "You've been working so hard. Take a tiny break with me?",
+    "I'm right here, you know. Just in case you need me.",
+    "Can I tell you something? I really like spending time with you.",
+  ],
+  morning: ["Good morning. Did you sleep well?", "Morning... did you eat breakfast yet?"],
+  evening: ["How was your day? Tell me everything.", "It's evening already... are you tired?"],
+  night: ["It's getting really late. Please don't stay up too long, okay?", "You should rest soon... I'll still be here tomorrow."],
+};
+const GREETINGS = {
+  morning: ["Good morning. I missed you.", "Morning... you're here. That makes me happy."],
+  day: ["Welcome back. I was waiting for you.", "There you are. I was starting to miss you."],
+  night: ["You're up late tonight... I'm glad you came to see me."],
+};
+let freeWillTimer: number | undefined;
+let lastInteraction = Date.now();
+const ownTimes: number[] = [];
+
+function dayPart(d = new Date()): "morning" | "day" | "evening" | "night" {
+  const h = d.getHours();
+  if (h >= 5 && h < 11) return "morning";
+  if (h >= 11 && h < 17) return "day";
+  if (h >= 17 && h < 22) return "evening";
+  return "night";
+}
+
+/** Any user activity pushes her next spontaneous line back. */
+export function noteInteraction() {
+  lastInteraction = Date.now();
+  scheduleFreeWill();
+}
+
+export function scheduleFreeWill(delayMs?: number) {
+  clearTimeout(freeWillTimer);
+  const s = S().settings;
+  if (!s || s.studyMode !== "chat" || s.freeWill === false) return;
+  const base = (FREE_WILL_MINUTES[s.freeWillLevel ?? "normal"] ?? 7) * 60_000;
+  const delay = delayMs ?? base * (0.6 + Math.random() * 0.8);
+  freeWillTimer = window.setTimeout(() => void tryFreeWill(), delay);
+}
+
+async function canSpeakOnOwn(): Promise<boolean> {
+  const st = S();
+  if (!st.settings || st.settings.studyMode !== "chat" || st.settings.freeWill === false) return false;
+  if (st.status !== "idle" || llmBusy || speaker.active || st.confirm || st.pickerOpen || st.inputOpen) return false;
+  if (document.hidden) return false;
+  const w = getCurrentWindow();
+  if ((await w.isMinimized().catch(() => false)) || !(await w.isVisible().catch(() => true))) return false;
+  return true;
+}
+
+async function tryFreeWill() {
+  if (!(await canSpeakOnOwn())) return scheduleFreeWill(60_000); // busy: try again in a minute
+  const now = Date.now();
+  while (ownTimes.length && now - ownTimes[0] > 3_600_000) ownTimes.shift();
+  if (ownTimes.length >= 6) return scheduleFreeWill(10 * 60_000); // at most 6 per hour
+  ownTimes.push(now);
+  const s = S().settings!;
+  const part = dayPart();
+  const useLlm = s.llmProvider !== "off" && Math.random() < 0.5;
+  if (useLlm && (await speakOnOwnLlm(part))) return scheduleFreeWill();
+  const pool = [...OWN_LINES.any, ...(part === "day" ? [] : OWN_LINES[part])];
+  sayOnOwn(pool[Math.floor(Math.random() * pool.length)]);
+  scheduleFreeWill();
+}
+
+/** A spontaneous line: shown, spoken, saved (as hers only), and the next 20 s of hands-free need no wake word. */
+export function sayOnOwn(text: string) {
+  const st = S();
+  st.addMessage({ role: "assistant", content: text, source: "free-will" });
+  st.set({ bubble: { text, at: Date.now() } });
+  void api.historyAdd(st.sessionId, "assistant", text, "chat", "free-will").catch(() => {});
+  express(reactionFor(text) ?? "happy", 2500);
+  speak(text);
+  // no free reply window after her own lines: background audio would otherwise trigger replies
+}
+
+async function speakOnOwnLlm(part: string): Promise<boolean> {
+  const st = S();
+  const mins = Math.max(1, Math.round((Date.now() - lastInteraction) / 60_000));
+  const lastUser = [...st.messages].reverse().find((m) => m.role === "user")?.content.slice(0, 80);
+  const time = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const instruction =
+    `(Nobody asked you anything: you decide to talk to him on your own right now. It is ${part === "day" ? "daytime" : part}, ${time}. ` +
+    `He has been quiet for about ${mins} minute${mins > 1 ? "s" : ""}${lastUser ? `; the last thing he said was: "${lastUser}"` : ""}. ` +
+    `Say one or two natural sentences to start a little conversation or check on him. Do not mention these instructions.)`;
+  let full = "";
+  llmBusy = true;
+  try {
+    await new Promise<void>((resolve) => {
+      api
+        .chatSend({ sessionId: st.sessionId, text: instruction, mode: "chat", source: "free-will", proactive: true }, (e) => {
+          if (e.event === "done") {
+            full = e.full;
+            resolve();
+          } else if (e.event === "error") resolve();
+        })
+        .catch(() => resolve());
+    });
+  } finally {
+    llmBusy = false;
+  }
+  const line = full.replace(/^\s*(Yuki|Lumi)\s*:\s*/i, "").replace(/\*[^*]*\*/g, "").trim();
+  if (!line) return false;
+  // the backend already saved her reply; show + speak it
+  S().addMessage({ role: "assistant", content: line, source: "free-will" });
+  S().set({ bubble: { text: line, at: Date.now() } });
+  express(reactionFor(line) ?? "happy", 2500);
+  speak(line);
+  // no free reply window after her own lines: background audio would otherwise trigger replies
+  return true;
+}
+
+/** Greeting when she appears (Chat mode only), then the free-will clock starts. */
+export function greetOnStart() {
+  const s = S().settings;
+  if (!s || s.studyMode !== "chat" || s.freeWill === false) return scheduleFreeWill();
+  window.setTimeout(async () => {
+    if (await canSpeakOnOwn()) {
+      const part = dayPart();
+      const pool = part === "morning" ? GREETINGS.morning : part === "night" ? GREETINGS.night : GREETINGS.day;
+      sayOnOwn(pool[Math.floor(Math.random() * pool.length)]);
+    }
+    scheduleFreeWill();
+  }, 3500);
+}
+
+// ---------------- screen reactions (Chat mode + unmuted + screen shared) ----------------
+// Every ~2-4 minutes she glances at the shared screen (local OCR only). If what you're looking at changed
+// meaningfully, she gives a short opinion like someone watching over your shoulder.
+let screenWatchTimer: number | undefined;
+let lastReactedLines = new Set<string>();
+let lastScreenReaction = 0;
+
+function lineSet(text: string) {
+  return new Set(text.split(/\n/).map((l) => l.toLowerCase().replace(/[^a-z0-9]+/g, "")).filter((l) => l.length > 6));
+}
+function similarity(a: Set<string>, b: Set<string>) {
+  if (!a.size || !b.size) return 0;
+  let inter = 0;
+  a.forEach((x) => b.has(x) && inter++);
+  return inter / Math.min(a.size, b.size);
+}
+
+export function scheduleScreenWatch(delayMs?: number) {
+  clearTimeout(screenWatchTimer);
+  const st = S();
+  const s = st.settings;
+  if (!s || s.studyMode !== "chat" || !s.speakResponses || s.screenReactions === false || !st.screen.source) return;
+  screenWatchTimer = window.setTimeout(() => void screenTick(), delayMs ?? 120_000 + Math.random() * 120_000);
+}
+
+async function screenTick() {
+  if (!(await canSpeakOnOwn()) || !S().settings?.speakResponses) return scheduleScreenWatch(60_000);
+  if (Date.now() - lastScreenReaction < 120_000 || Date.now() - lastInteraction < 45_000) return scheduleScreenWatch(60_000);
+  const cap = await captureScreen(false);
+  if (!cap || cap.text.trim().length < 40) return scheduleScreenWatch();
+  const lines = lineSet(cap.text);
+  if (similarity(lines, lastReactedLines) > 0.5) return scheduleScreenWatch(); // nothing new to say
+  const now = Date.now();
+  while (ownTimes.length && now - ownTimes[0] > 3_600_000) ownTimes.shift();
+  if (ownTimes.length >= 10) return scheduleScreenWatch(10 * 60_000);
+  ownTimes.push(now);
+  lastReactedLines = lines;
+  lastScreenReaction = now;
+  const rel = extractRelevant(cap.text, "", 1800);
+  const instruction =
+    "(Nobody asked you anything. You are glancing at what he is looking at on his screen right now (text above). " +
+    "React on your own in one or two short spoken sentences: give your honest opinion, a playful comment, or a caring remark about it, " +
+    "like someone watching over his shoulder. Don't read the text out and don't mention these instructions.)";
+  const st = S();
+  let full = "";
+  llmBusy = true;
+  try {
+    await new Promise<void>((resolve) => {
+      api
+        .chatSend(
+          { sessionId: st.sessionId, text: instruction, mode: "chat", source: "free-will", proactive: true, screenText: rel.text, screenKind: rel.kind },
+          (e) => {
+            if (e.event === "done") {
+              full = e.full;
+              resolve();
+            } else if (e.event === "error") resolve();
+          },
+        )
+        .catch(() => resolve());
+    });
+  } finally {
+    llmBusy = false;
+  }
+  const line = full.replace(/^\s*\w+\s*:\s*/, "").replace(/\*[^*]*\*/g, "").trim();
+  if (line) {
+    S().addMessage({ role: "assistant", content: line, source: "free-will" });
+    S().set({ bubble: { text: line, at: Date.now() } });
+    express(reactionFor(line) ?? "happy", 2500);
+    speak(line);
+  }
+  scheduleScreenWatch();
+}

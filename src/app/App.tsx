@@ -7,7 +7,7 @@ import { ScreenPicker, ConfirmDialog } from "../ui/Dialogs";
 import { AvatarView } from "../avatar/AvatarView";
 import { Icon } from "../ui/icons";
 import { api, type StudyMode } from "../lib/ipc";
-import { companionSize, handleInput, interrupt, openPanel, pttDown, pttUp, stopSharing, updateSettings } from "../brain/assistant";
+import { companionSize, handleInput, interrupt, openPanel, pttDown, pttUp, stopSharing, tapStop, updateSettings, voice } from "../brain/assistant";
 import { stripMarkdown } from "../brain/speech";
 import { useHitRegions } from "./hitRegions";
 
@@ -73,15 +73,17 @@ function Controls({ show }: { show: boolean }) {
   const pttKey = useStore((st) => st.pttKey);
   const set = useStore((st) => st.set);
   const holding = useRef(false);
+  const pressedAt = useRef(0);
   const listening = status === "listening";
   const busy = status === "thinking" || status === "speaking";
   const win = getCurrentWindow();
+  const micOn = s.micEnabled !== false;
   const Btn = (p: { icon: string; title: string; on?: boolean; danger?: boolean; onClick: () => void }) => (
     <button
       onClick={p.onClick}
       title={p.title}
       aria-label={p.title}
-      className={`grid h-8 w-8 place-items-center rounded-full transition hover:bg-white/15 ${p.on ? "text-teal" : p.danger ? "text-rose" : "text-white/85"}`}
+      className={`grid h-7 w-7 place-items-center rounded-full transition hover:bg-white/15 ${p.on ? "text-teal" : p.danger ? "text-rose" : "text-white/85"}`}
     >
       <Icon name={p.icon} size={16} />
     </button>
@@ -89,19 +91,28 @@ function Controls({ show }: { show: boolean }) {
   return (
     <div
       data-hit={show ? "" : undefined}
+      data-nodrag
+      onPointerDown={(e) => e.stopPropagation()}
       className={`absolute inset-x-0 bottom-2 z-20 flex justify-center transition-all duration-200 ${show ? "translate-y-0 opacity-100" : "pointer-events-none translate-y-2 opacity-0"}`}
     >
       <div className="flex items-center gap-0.5 rounded-full bg-[#14122b]/85 px-1.5 py-1 shadow-xl ring-1 ring-white/10">
         <button
           onPointerDown={(e) => {
-            (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+            e.stopPropagation();
+            (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+            if (voice.inTap) {
+              tapStop(); // second tap sends right away
+              return;
+            }
             holding.current = true;
+            pressedAt.current = performance.now();
             void pttDown();
           }}
-          onPointerUp={() => {
+          onPointerUp={(e) => {
+            e.stopPropagation();
             if (holding.current) {
               holding.current = false;
-              void pttUp();
+              void pttUp(performance.now() - pressedAt.current < 350);
             }
           }}
           onPointerCancel={() => {
@@ -110,9 +121,9 @@ function Controls({ show }: { show: boolean }) {
               void pttUp();
             }
           }}
-          title={pttKey ? `Hold to talk (or hold ${pttKey})` : "Hold to talk"}
-          aria-label="Hold to talk"
-          className={`grid h-9 w-9 place-items-center rounded-full text-white ${listening ? "bg-rose" : "bg-gradient-to-br from-violet to-[#5b4fd6]"}`}
+          title={pttKey ? `Tap to talk, or hold (also ${pttKey})` : "Tap to talk, or hold"}
+          aria-label="Talk"
+          className={`grid h-9 w-9 place-items-center rounded-full text-white ${!micOn ? "bg-white/15 text-white/40" : listening ? "bg-rose" : "bg-gradient-to-br from-violet to-[#5b4fd6]"}`}
           style={listening ? { animation: "pulse-ring 1.2s ease-out infinite" } : undefined}
         >
           <Icon name="mic" size={17} />
@@ -122,8 +133,20 @@ function Controls({ show }: { show: boolean }) {
         ) : (
           <Btn icon="keyboard" title="Type a message" on={inputOpen} onClick={() => set({ inputOpen: !inputOpen })} />
         )}
+        <Btn
+          icon={micOn ? "mic" : "micOff"}
+          title={micOn ? "Turn microphone OFF completely" : "Microphone is off: turn it on"}
+          danger={!micOn}
+          onClick={() => updateSettings({ micEnabled: !micOn })}
+        />
+        <Btn
+          icon={s.studyMode === "chat" ? "heart" : "book"}
+          title={s.studyMode === "chat" ? "Chat mode (click for Study mode)" : "Study mode (click for Chat mode)"}
+          on={s.studyMode === "chat"}
+          onClick={() => updateSettings({ studyMode: s.studyMode === "chat" ? "study" : "chat" })}
+        />
         <Btn icon="screen" title={screen ? "Stop screen sharing" : "Share screen"} on={!!screen} onClick={() => (screen ? stopSharing() : set({ pickerOpen: true }))} />
-        <Btn icon="chat" title={s.uiMode === "study" ? "Companion mode" : "Study mode (conversation)"} on={s.uiMode === "study"} onClick={() => updateSettings({ uiMode: s.uiMode === "study" ? "companion" : "study" })} />
+        <Btn icon="chat" title={s.uiMode === "study" ? "Hide conversation panel" : "Show conversation panel"} on={s.uiMode === "study"} onClick={() => updateSettings({ uiMode: s.uiMode === "study" ? "companion" : "study" })} />
         <Btn icon="settings" title="Settings" onClick={() => openPanel("settings")} />
         <Btn
           icon={s.speakResponses ? "volume" : "mute"}
@@ -135,7 +158,7 @@ function Controls({ show }: { show: boolean }) {
           }}
         />
         <Btn icon="minus" title="Minimize" onClick={() => win.minimize()} />
-        <Btn icon="close" title={s.hideToTray ? "Hide to tray" : "Exit Lumi"} onClick={() => (s.hideToTray ? win.hide() : win.close())} />
+        <Btn icon="close" title={s.hideToTray ? "Hide to tray" : "Exit Lumi"} onClick={() => (s.hideToTray ? win.hide() : api.quitApp())} />
       </div>
     </div>
   );
@@ -178,6 +201,42 @@ function QuickInput() {
   );
 }
 
+// ---------------------------------------------------------------- resize grip
+/** Drag the corner to resize her (the window stays anchored at the bottom-right, so drag up-left to grow). */
+function ResizeGrip({ show }: { show: boolean }) {
+  const scale = useStore((st) => st.settings?.avatarScale ?? 1);
+  const drag = useRef<{ x: number; y: number; start: number; last: number } | null>(null);
+  return (
+    <div
+      data-hit={show ? "" : undefined}
+      data-nodrag
+      title="Drag to resize her (or Ctrl + scroll)"
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        drag.current = { x: e.screenX, y: e.screenY, start: scale, last: scale };
+      }}
+      onPointerMove={(e) => {
+        const d = drag.current;
+        if (!d) return;
+        const delta = (d.x - e.screenX + (d.y - e.screenY)) / 450;
+        const next = Math.round(Math.min(1.6, Math.max(0.6, d.start + delta)) * 20) / 20;
+        if (next !== d.last) {
+          d.last = next;
+          void updateSettings({ avatarScale: next });
+        }
+      }}
+      onPointerUp={() => (drag.current = null)}
+      onPointerCancel={() => (drag.current = null)}
+      className={`absolute left-2 top-2 z-30 grid h-8 w-8 cursor-nwse-resize place-items-center rounded-full bg-[#14122b]/80 text-white/80 ring-1 ring-white/10 transition-opacity ${show ? "opacity-100" : "pointer-events-none opacity-0"}`}
+    >
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+        <path d="M4 10V4h6M4 4l7 7M20 14v6h-6M20 20l-7-7" />
+      </svg>
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- companion column (character)
 function CompanionColumn() {
   const s = useStore((st) => st.settings!);
@@ -207,11 +266,13 @@ function CompanionColumn() {
         className="relative min-h-0 flex-1 cursor-grab touch-none"
         onPointerDown={(e) => {
           if (e.button !== 0) return;
+          // Buttons, inputs and panels never start a window drag (that was eating clicks and mic holds).
+          if ((e.target as HTMLElement).closest("button, input, textarea, select, form, a, [data-nodrag], [data-hit]")) return;
           down.current = { x: e.screenX, y: e.screenY, dragging: false };
         }}
         onPointerMove={(e) => {
           const d = down.current;
-          if (d && !d.dragging && Math.hypot(e.screenX - d.x, e.screenY - d.y) > 4) {
+          if (d && !d.dragging && Math.hypot(e.screenX - d.x, e.screenY - d.y) > 6) {
             d.dragging = true;
             void getCurrentWindow().startDragging();
           }
@@ -243,6 +304,7 @@ function CompanionColumn() {
             <StatusLine compact />
           </div>
         </div>
+        <ResizeGrip show={show} />
         <QuickInput />
         <Controls show={show} />
       </div>
@@ -260,7 +322,7 @@ const TABS: [Panel, string, string][] = [
 
 function StudyPane() {
   const panel = useStore((s) => s.panel);
-  const mode = useStore((s) => s.settings?.studyMode ?? "learning");
+  const mode = useStore((s) => s.settings?.studyMode ?? "study");
   const set = useStore((s) => s.set);
   return (
     <div data-hit className="shell fade-up my-3 ml-3 flex min-w-0 flex-1 flex-col overflow-hidden rounded-[20px] shadow-2xl">
@@ -275,7 +337,7 @@ function StudyPane() {
           </button>
         ))}
         <div data-tauri-drag-region className="flex-1 self-stretch" />
-        <select aria-label="Study mode" value={mode} onChange={(e) => updateSettings({ studyMode: e.target.value as StudyMode })} className="h-7 !py-0 text-xs">
+        <select aria-label="Mode" value={mode} onChange={(e) => updateSettings({ studyMode: e.target.value as StudyMode })} className="h-7 !py-0 text-xs">
           {(Object.keys(MODE_LABEL) as StudyMode[]).map((m) => (
             <option key={m} value={m}>
               {MODE_LABEL[m]}

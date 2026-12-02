@@ -4,7 +4,7 @@ import { route, parseFlashcards, type RouteContext } from "./router";
 import { SpeechChunker, stripMarkdown, extractCode } from "./speech";
 import { classify, extractRelevant, LectureBuffer } from "./screenContext";
 
-const ctx: RouteContext = { screenShared: false, hasLastAnswer: true, lastAnswerHasCode: true, mode: "learning" };
+const ctx: RouteContext = { screenShared: false, hasLastAnswer: true, lastAnswerHasCode: true, mode: "study" };
 
 describe("calculator", () => {
   const cases: [string, number][] = [
@@ -37,8 +37,11 @@ describe("router", () => {
     expect(kind("hey lumi, mute")).toMatchObject({ command: { type: "mute", on: true } });
     expect(kind("share my screen")).toMatchObject({ command: { type: "share", on: true } });
     expect(kind("stop sharing")).toMatchObject({ command: { type: "share", on: false } });
-    expect(kind("switch to coding mode")).toMatchObject({ command: { type: "mode", mode: "coding" } });
-    expect(kind("problem solving mode")).toMatchObject({ command: { type: "mode", mode: "problem" } });
+    expect(kind("switch to chat mode")).toMatchObject({ command: { type: "mode", mode: "chat" } });
+    expect(kind("study mode")).toMatchObject({ command: { type: "mode", mode: "study" } });
+    expect(kind("chit chat mode")).toMatchObject({ command: { type: "mode", mode: "chat" } });
+    expect(kind("turn off the mic")).toMatchObject({ command: { type: "micOff" } });
+    expect(kind("mic off")).toMatchObject({ command: { type: "micOff" } });
     expect(kind("copy the answer")).toMatchObject({ command: { type: "copy", what: "answer" } });
     expect(kind("copy the code")).toMatchObject({ command: { type: "copy", what: "code" } });
     expect(kind("Type this explanation in my editor")).toMatchObject({ command: { type: "typeLast", what: "answer" } });
@@ -61,15 +64,39 @@ describe("router", () => {
   });
   it("sends reasoning to the LLM with the right flags", () => {
     expect(kind("Explain what is happening on my screen")).toMatchObject({ kind: "llm", needsScreen: true });
-    expect(kind("Why is this code giving an error?")).toMatchObject({ kind: "llm", needsScreen: true, mode: "coding" });
+    expect(kind("Why is this code giving an error?")).toMatchObject({ kind: "llm", needsScreen: true, mode: "study" });
     expect(kind("Explain this diagram")).toMatchObject({ kind: "llm", needsScreen: true, needsImage: true });
-    expect(kind("Summarize this lecture")).toMatchObject({ kind: "llm", useLecture: true, mode: "lecture" });
+    expect(kind("Summarize this lecture")).toMatchObject({ kind: "llm", useLecture: true, mode: "study" });
     expect(kind("What is photosynthesis?")).toMatchObject({ kind: "llm", needsScreen: false });
     expect(kind("explain it", { screenShared: true })).toMatchObject({ kind: "llm", needsScreen: true });
     expect(kind("Make flashcards about the French revolution")).toMatchObject({ kind: "llm", postAction: "flashcards" });
     expect(kind("Summarize this page and type the notes")).toMatchObject({ kind: "llm", needsScreen: true, postAction: "type" });
-    expect(kind("Write a Python function to reverse a list")).toMatchObject({ kind: "llm", mode: "coding" });
-    expect(kind("help me solve this question")).toMatchObject({ kind: "llm", needsScreen: true, mode: "problem" });
+    expect(kind("Write a Python function to reverse a list")).toMatchObject({ kind: "llm", mode: "study" });
+    expect(kind("help me solve this question")).toMatchObject({ kind: "llm", needsScreen: true, mode: "study" });
+  });
+  it("keeps casual talk casual in chat mode, but study requests still get the tutor", () => {
+    expect(kind("how was your day?", { mode: "chat" })).toMatchObject({ kind: "llm", mode: undefined });
+    expect(kind("why is this code giving an error?", { mode: "chat" })).toMatchObject({ kind: "llm", mode: "study" });
+    const hi = kind("hello", { mode: "chat" });
+    expect(hi.kind).toBe("local");
+    if (hi.kind === "local") expect(hi.reply).not.toMatch(/studying/);
+  });
+  it("routes time-sensitive questions to live web search", () => {
+    expect(kind("who is the current prime minister of India?")).toMatchObject({ kind: "llm", web: true });
+    expect(kind("what's the latest news about AI?")).toMatchObject({ kind: "llm", web: true });
+    expect(kind("search the web for best laptops for students")).toMatchObject({ kind: "llm", web: true, prompt: "best laptops for students" });
+    expect(kind("what is recursion?")).toMatchObject({ kind: "llm", web: false });
+  });
+  it("removes her addressing the user by her own name", async () => {
+    const { stripSelfAddress } = await import("./assistant");
+    expect(stripSelfAddress("Oh, Yuki, sometimes you surprise me!", "Yuki")).toBe("Oh, sometimes you surprise me!");
+    expect(stripSelfAddress("I missed you, Yuki.", "Yuki")).toBe("I missed you.");
+    expect(stripSelfAddress("Yuki, come here.", "Yuki")).toBe("Come here.");
+    expect(stripSelfAddress("I'm Yuki and I love you.", "Yuki")).toBe("I'm Yuki and I love you.");
+  });
+  it("introduces herself by her configured name", () => {
+    const r = kind("what is your name", { name: "Yuki", mode: "chat" });
+    expect(r.kind === "local" && /Yuki/.test(r.reply) && !/Lumi/.test(r.reply)).toBe(true);
   });
   it("does not type without a previous answer", () => {
     expect(kind("type the answer", { hasLastAnswer: false }).kind).toBe("llm");
@@ -134,6 +161,7 @@ describe("hands-free noise filter", async () => {
     expect(mentionsLumi("hey loomy explain this")).toBe(true);
     expect(mentionsLumi("In this episode, I will see you in the next video.")).toBe(false);
     expect(mentionsLumi("luminous materials")).toBe(false);
+    expect(mentionsLumi("Yuki, are you there?")).toBe(true);
   });
   it("drops short non-command fragments, keeps commands and real questions", () => {
     expect(isLikelyNoise("There'll be.")).toBe(true);
