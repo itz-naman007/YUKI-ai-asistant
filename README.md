@@ -21,7 +21,7 @@
 
 ## 🌸 What is Yuki?
 
-Yuki is a transparent desktop companion. There is no window around her: she stands on your screen, follows your mouse with her eyes (3D avatar), listens when you talk, and answers out loud with a lip-synced voice.
+Yuki is a transparent desktop companion. There is no window around her: she stands on your screen, follows your mouse with her eyes, listens when you talk, and answers out loud with a lip-synced voice.
 
 With the default settings the speech recognition, the language model, the voice and the screen reading **all run on your own PC**. No account and no subscription.
 
@@ -30,23 +30,25 @@ With the default settings the speech recognition, the language model, the voice 
 | | Feature | What she does |
 |:-:|---|---|
 | 🎙️ | **Voice conversation** | Tap or hold the mic, use a hotkey, or go hands-free with "Yuki, …". Talk over her and she stops. |
-| 💬 | **Two personalities** | **Study** is a patient tutor. **Chat** is a warm companion who can start conversations herself. |
+| 💬 | **Two personalities** | **Study** is a patient tutor. **Chat** is a cheerful friend who can start conversations herself. |
 | 🖥️ | **Sees your screen** | Share a window, then ask "why is this code giving an error?". She reads it with Windows OCR. |
 | 📚 | **Study tools** | Flashcards with spaced repetition, searchable notes and PDFs, lecture capture, quizzes. |
 | ⌨️ | **Types for you** | Types or pastes an answer into another app, after you confirm the text and the target window. |
 | 🌐 | **Live information** | Optional web search (Tavily or Brave) for news, prices and other current questions. |
-| 🎭 | **Animated avatar** | Original 2D anime rig with expressions, or your own 3D `.glb` model. |
+| 🎭 | **Animated avatar** | 3D anime character with blinking, gaze, breathing and lip sync, or your own `.glb` model. |
 | 🇮🇳 | **English, Hindi, Hinglish** | Multilingual speech recognition and a Hindi voice. |
 | ⚡ | **Light when idle** | Commands, maths and notes need no AI. Engines start on demand and shut down again. |
 
 <div align="center">
-<img src="docs/assets/yuki.svg" width="180" alt="Yuki (silver)">
-<img src="docs/assets/sora.svg" width="180" alt="Sora (honey)">
-<img src="docs/assets/hana.svg" width="180" alt="Hana (violet)">
+<img src="docs/assets/character.png" width="320" alt="The built-in character">
 
-*The three built-in characters: Yuki, Sora and Hana*
+*Model by [ScarletJadeDream](https://sketchfab.com/ScarletJadeDream), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), modified · [credits](CREDITS.md)*
 
 </div>
+
+## ⬇️ Download
+
+**[Download the latest Windows installer](https://github.com/itz-naman007/YUKI-ai-asistant/releases/latest)**, then follow steps 2 and 3 below. To build from source instead, start at step 1.
 
 ## 🚀 Quick start
 
@@ -167,6 +169,7 @@ Yuki began as a small study assistant with a 3D avatar and grew into a desktop c
 | **4. Personality** | Natural Kokoro voice, Study and Chat modes, web search, conversations she starts |
 | **5. Livelier** | Moving eyes, mouse-following gaze, breathing |
 | **6. Yuki 0.3** | Renamed from Lumi, full bug audit, new documentation |
+| **7. Yuki 0.4** | One 3D character, friend-style Chat mode, public installer |
 
 The whole story, including what went wrong: **[docs/HOW_IT_WAS_MADE.md](docs/HOW_IT_WAS_MADE.md)**
 
@@ -175,14 +178,14 @@ The whole story, including what went wrong: **[docs/HOW_IT_WAS_MADE.md](docs/HOW
 ```
 ├── src/                  React + TypeScript interface
 │   ├── app/              layout, state, click-through regions
-│   ├── avatar/           2D anime rig and 3D engine
+│   ├── avatar/           3D engine and face-bone rig
 │   ├── brain/            intent router, orchestrator, calculator
 │   ├── voice/            microphone, voice detection, speech queue
 │   └── ui/               chat, study tools, settings, dialogs
 ├── src-tauri/            Rust backend
 │   ├── src/              AI, voice, OCR, database, automation
 │   └── helpers/          Kokoro voice helper (C source + exe)
-├── scripts/              release build, avatar generator, profiler
+├── scripts/              release build, profiler
 └── docs/                 documentation
 ```
 
@@ -211,6 +214,10 @@ cargo test --manifest-path src-tauri\Cargo.toml
 | [AI models](docs/MODELS.md) | Every model, its size, why it was chosen, its licence |
 | [How it was made](docs/HOW_IT_WAS_MADE.md) | The development story and lessons learned |
 | [Performance](docs/PERFORMANCE.md) | Measured CPU, memory and latency |
+
+## ⚖️ Licence
+
+The code is [MIT licensed](LICENSE). The character model is CC BY 4.0; see [CREDITS.md](CREDITS.md).
 
 ---
 

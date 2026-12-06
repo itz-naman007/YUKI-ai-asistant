@@ -86,6 +86,6 @@ Check these yourself before redistributing anything or using it commercially.
 | Whisper, whisper.cpp | MIT |
 | Kokoro-82M, sherpa-onnx | Apache 2.0 |
 | Piper (`rhasspy/piper`) | MIT; bundles espeak-ng (GPL-3.0). Each voice has its own model card |
-| 2D characters and `avatar.glb` | Made for this project |
+| Character model (`avatar.glb`) | CC BY 4.0, see [CREDITS](../CREDITS.md) |
 
-Custom 3D models belong to their creators and are not part of this repository.
+Any 3D model you load yourself keeps its own licence.

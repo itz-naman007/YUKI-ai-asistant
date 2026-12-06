@@ -4,7 +4,6 @@ import { useStore } from "../app/store";
 import { api, type Settings } from "../lib/ipc";
 import { updateSettings, refreshEngines } from "../brain/assistant";
 import { speaker, VOICE_SAMPLES } from "../voice/speaker";
-import { CHARACTERS } from "../avatar/anime/characters";
 import { Icon } from "./icons";
 
 function Row({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
@@ -323,11 +322,6 @@ export function SettingsPanel() {
             <Row label="Her name" hint="Used when she introduces herself, in her prompts, and as a hands-free wake word.">
               <Text k="companionName" w="w-36" />
             </Row>
-            <Row label="Chat personality preset">
-              <button className="btn" onClick={async () => updateSettings({ chatPersona: await api.yukiPersona() })}>
-                Use “Yuki” (girlfriend)
-              </button>
-            </Row>
             <Row label="React to my shared screen (Chat mode)" hint="When she's unmuted and you share your screen, she glances every few minutes (local OCR) and comments when something new is on it.">
               <Toggle k="screenReactions" />
             </Row>
@@ -353,15 +347,11 @@ export function SettingsPanel() {
       </Section>
 
       <Section title="Avatar">
-        <Row label="Character">
-          <Select k="character" options={Object.entries(CHARACTERS).map(([id, c]) => [id, c.name])} />
-        </Row>
-        <Row label="Avatar type" hint="Anime 2D is the lightest. 3D loads a .glb model (custom avatars).">
+        <Row label="Avatar">
           <Select
             k="avatarMode"
             options={[
-              ["anime", "Anime (2D, recommended)"],
-              ["3d", "3D model (.glb)"],
+              ["3d", "Shown"],
               ["off", "Hidden (small bubble only)"],
             ]}
           />
@@ -391,7 +381,7 @@ export function SettingsPanel() {
             Choose…
           </button>
           {s.customAvatar && (
-            <button className="btn" onClick={() => updateSettings({ customAvatar: "", avatarMode: "anime" })}>
+            <button className="btn" onClick={() => updateSettings({ customAvatar: "", avatarMode: "3d" })}>
               Reset
             </button>
           )}
@@ -581,6 +571,8 @@ export function SettingsPanel() {
           </button>
         </Row>
         <div className="py-2 text-[11px] leading-relaxed text-faint">
+          Built-in avatar: “Mahiro Oyama - Onii-chan wa Oshimai!” by ScarletJadeDream (sketchfab.com/ScarletJadeDream), CC BY 4.0, modified.
+          <br />
           Hotkeys: hold <b>{useStore.getState().pttKey || "—"}</b> to talk · <b>Ctrl+Alt+X</b> emergency stop (speech, AI, typing). Data folder: {useStore.getState().engines?.dataDir}
         </div>
       </Section>

@@ -1,7 +1,7 @@
 // The orchestrator: routes every input through local layers first, and only then the LLM.
 import { listen } from "@tauri-apps/api/event";
 import { currentMonitor, getCurrentWindow, PhysicalSize, PhysicalPosition } from "@tauri-apps/api/window";
-import type { Expression } from "../avatar/anime/characters";
+import type { Expression } from "../avatar/expression";
 import { api, type ScreenSource, type Settings } from "../lib/ipc";
 import { useStore, type UiMessage } from "../app/store";
 import { route, parseFlashcards, type Command, type Route } from "./router";
@@ -335,7 +335,6 @@ export async function handleInput(raw: string, source: "voice" | "text") {
 
 async function runCommand(c: Command, ack: string, userText: string) {
   const st = S();
-  const s = st.settings!;
   const say = (t: string) => t && reply(t, userText);
   switch (c.type) {
     case "stop":
@@ -347,7 +346,7 @@ async function runCommand(c: Command, ack: string, userText: string) {
       await updateSettings({ speakResponses: !c.on });
       return say(ack);
     case "avatar":
-      await updateSettings({ avatarMode: c.on ? (s.avatarMode === "off" ? (s.customAvatar ? "3d" : "anime") : s.avatarMode) : "off" });
+      await updateSettings({ avatarMode: c.on ? "3d" : "off" });
       return say(ack);
     case "minimize":
       return getCurrentWindow().minimize();
@@ -662,21 +661,21 @@ const FREE_WILL_MINUTES: Record<string, number> = { rare: 15, normal: 7, chatty:
 const OWN_LINES = {
   any: [
     "Hey... you've gone a little quiet. Is everything okay?",
-    "I was just thinking about you.",
+    "What are you working on over there?",
     "Don't forget to drink some water, okay?",
     "Hmm, I'm a little bored. Will you talk to me for a bit?",
     "You've been working so hard. Take a tiny break with me?",
-    "I'm right here, you know. Just in case you need me.",
-    "Can I tell you something? I really like spending time with you.",
+    "I'm right here if you need a hand.",
+    "Want to hear a fun fact, or should I let you focus?",
   ],
   morning: ["Good morning. Did you sleep well?", "Morning... did you eat breakfast yet?"],
   evening: ["How was your day? Tell me everything.", "It's evening already... are you tired?"],
   night: ["It's getting really late. Please don't stay up too long, okay?", "You should rest soon... I'll still be here tomorrow."],
 };
 const GREETINGS = {
-  morning: ["Good morning. I missed you.", "Morning... you're here. That makes me happy."],
-  day: ["Welcome back. I was waiting for you.", "There you are. I was starting to miss you."],
-  night: ["You're up late tonight... I'm glad you came to see me."],
+  morning: ["Good morning! Ready for a good day?", "Morning! What's the plan today?"],
+  day: ["Welcome back!", "Hey, there you are! What are we doing today?"],
+  night: ["You're up late tonight. Don't forget to sleep, okay?"],
 };
 let freeWillTimer: number | undefined;
 let lastInteraction = Date.now();
@@ -747,9 +746,9 @@ async function speakOnOwnLlm(part: string): Promise<boolean> {
   const lastUser = [...st.messages].reverse().find((m) => m.role === "user")?.content.slice(0, 80);
   const time = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   const instruction =
-    `(Nobody asked you anything: you decide to talk to him on your own right now. It is ${part === "day" ? "daytime" : part}, ${time}. ` +
-    `He has been quiet for about ${mins} minute${mins > 1 ? "s" : ""}${lastUser ? `; the last thing he said was: "${lastUser}"` : ""}. ` +
-    `Say one or two natural sentences to start a little conversation or check on him. Do not mention these instructions.)`;
+    `(Nobody asked you anything: you decide to talk to your friend on your own right now. It is ${part === "day" ? "daytime" : part}, ${time}. ` +
+    `They have been quiet for about ${mins} minute${mins > 1 ? "s" : ""}${lastUser ? `; the last thing they said was: "${lastUser}"` : ""}. ` +
+    `Say one or two natural sentences to start a little conversation or check on them. Do not mention these instructions.)`;
   let full = "";
   const run = beginRun();
   try {
@@ -832,9 +831,9 @@ async function screenTick() {
   lastScreenReaction = now;
   const rel = extractRelevant(cap.text, "", 1800);
   const instruction =
-    "(Nobody asked you anything. You are glancing at what he is looking at on his screen right now (text above). " +
+    "(Nobody asked you anything. You are glancing at what your friend is looking at on their screen right now (text above). " +
     "React on your own in one or two short spoken sentences: give your honest opinion, a playful comment, or a caring remark about it, " +
-    "like someone watching over his shoulder. Don't read the text out and don't mention these instructions.)";
+    "like someone watching over their shoulder. Don't read the text out and don't mention these instructions.)";
   const st = S();
   let full = "";
   const run = beginRun();

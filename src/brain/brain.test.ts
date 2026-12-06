@@ -92,7 +92,7 @@ describe("router", () => {
     expect(stripSelfAddress("Oh, Yuki, sometimes you surprise me!", "Yuki")).toBe("Oh, sometimes you surprise me!");
     expect(stripSelfAddress("I missed you, Yuki.", "Yuki")).toBe("I missed you.");
     expect(stripSelfAddress("Yuki, come here.", "Yuki")).toBe("Come here.");
-    expect(stripSelfAddress("I'm Yuki and I love you.", "Yuki")).toBe("I'm Yuki and I love you.");
+    expect(stripSelfAddress("I'm Yuki and I love puzzles.", "Yuki")).toBe("I'm Yuki and I love puzzles.");
   });
   it("introduces herself by her configured name", () => {
     const r = kind("what is your name", { name: "Yuki", mode: "chat" });

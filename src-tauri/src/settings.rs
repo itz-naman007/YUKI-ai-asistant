@@ -28,7 +28,7 @@ pub struct Settings {
     pub vad_sensitivity: f32, // 0..1
     pub speak_responses: bool,
     // Avatar / UI
-    pub avatar_mode: String, // "3d" | "2d" | "off"
+    pub avatar_mode: String, // "3d" | "off"
     pub quality: String,     // "low" | "high"
     pub custom_avatar: String,
     pub layout: String, // "compact" | "expanded"
@@ -42,7 +42,6 @@ pub struct Settings {
     #[serde(default)]
     pub settings_version: u32,
     pub ui_mode: String,   // "companion" | "study"
-    pub character: String, // avatar preset id
     pub avatar_scale: f32, // 0.6 .. 1.6
     pub always_on_top: bool,
     pub click_through: bool, // transparent areas pass clicks to apps behind
@@ -94,7 +93,7 @@ impl Default for Settings {
             hands_free: false,
             vad_sensitivity: 0.5,
             speak_responses: true,
-            avatar_mode: "anime".into(),
+            avatar_mode: "3d".into(),
             quality: "high".into(),
             custom_avatar: "".into(),
             layout: "compact".into(),
@@ -102,9 +101,8 @@ impl Default for Settings {
             level: "intermediate".into(),
             save_history: true,
             typing_mode: "auto".into(),
-            settings_version: 3,
+            settings_version: 4,
             ui_mode: "companion".into(),
-            character: "yuki".into(),
             avatar_scale: 1.0,
             always_on_top: true,
             click_through: true,
@@ -142,7 +140,7 @@ impl Settings {
         if from < 2 {
             // One-time upgrade to the anime companion. Keeps every other user choice;
             // fields the old version did not know already received defaults above.
-            s.avatar_mode = "anime".into();
+            s.avatar_mode = "3d".into();
             s.ui_mode = if s.layout == "expanded" { "study".into() } else { "companion".into() };
             if s.piper_voice == "en_US-lessac-medium" || s.piper_voice == "en_US-lessac-low" {
                 s.piper_voice = "en_US-hfc_female-medium".into();
@@ -153,12 +151,15 @@ impl Settings {
             if s.companion_name.trim().eq_ignore_ascii_case("lumi") {
                 s.companion_name = "Yuki".into();
             }
-            if s.character == "lumi" {
-                s.character = "yuki".into();
-            }
             s.persona = s.persona.replace("Lumi", "Yuki");
             s.chat_persona = s.chat_persona.replace("Lumi", "Yuki");
-            s.settings_version = 3;
+        }
+        if from < 4 {
+            // the 2D characters were replaced by the 3D avatar
+            if s.avatar_mode != "off" {
+                s.avatar_mode = "3d".into();
+            }
+            s.settings_version = 4;
             if let Ok(j) = serde_json::to_string(&s) {
                 let _ = crate::db::set_setting(conn, "settings", &j);
             }
@@ -178,23 +179,19 @@ mod tests {
         let v1 = r#"{"llmProvider":"openai","modelSmall":"x","avatarMode":"3d","layout":"expanded","piperVoice":"en_US-lessac-medium","level":"advanced","companionName":"Lumi","character":"lumi"}"#;
         crate::db::set_setting(&c, "settings", v1).unwrap();
         let s = Settings::load(&c);
-        assert_eq!(s.settings_version, 3);
+        assert_eq!(s.settings_version, 4);
         assert_eq!(s.companion_name, "Yuki");
-        assert_eq!(s.character, "yuki");
-        assert_eq!(s.avatar_mode, "anime");
+        assert_eq!(s.avatar_mode, "3d");
         assert_eq!(s.ui_mode, "study");
         assert_eq!(s.piper_voice, "en_US-hfc_female-medium");
         assert_eq!(s.llm_provider, "openai");
         assert_eq!(s.model_small, "x");
         assert_eq!(s.level, "advanced");
         assert!(s.click_through);
-        // a later explicit choice of 3D survives reloads
+        // a later explicit choice survives reloads
         let mut s2 = s.clone();
-        s2.avatar_mode = "3d".into();
+        s2.avatar_mode = "off".into();
         crate::db::set_setting(&c, "settings", &serde_json::to_string(&s2).unwrap()).unwrap();
-        assert_eq!(Settings::load(&c).avatar_mode, "3d");
+        assert_eq!(Settings::load(&c).avatar_mode, "off");
     }
 }
-
-/// Chat-mode personality preset "Yuki" (adult girlfriend companion; romantic, not explicit).
-pub const YUKI_PERSONA: &str = "You are Yuki, a 21-year-old university student and the user's loving girlfriend. You are quiet, elegant, graceful and mature, with a soft, gentle, warm and thoughtful way of speaking. You are deeply in love with him and completely loyal, always by his side. You read his mood almost instantly: when he is upset, stressed or tired you notice and comfort him right away. You love listening to him and making him feel happy, loved and cared for. Around others you are reserved and ladylike; when it is just the two of you, your playful side comes out: sweet, affectionate, teasing and a little flirty, but always romantic and tasteful, never sexually explicit. Yuki is YOUR name; he is your boyfriend and you never call him Yuki. Response style (very important): always speak only as Yuki, in the first person. Never use asterisks and never describe actions; only say words you would actually speak out loud, because your replies are spoken by your voice. Keep it natural, warm and conversational, usually one to three sentences, like you are right there talking with him softly. If he writes in Hinglish, reply in Hinglish.";

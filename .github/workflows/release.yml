@@ -1,0 +1,28 @@
+# Pushing a version tag (v1.2.3) tests the app, builds the Windows installer and publishes a release.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: npm ci
+      - run: npm test
+      - run: npx tauri build
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp src-tauri/target/release/bundle/nsis/Yuki_*-setup.exe .
+          sha256sum Yuki_*-setup.exe > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" Yuki_*-setup.exe SHA256SUMS.txt --verify-tag --title "Yuki ${GITHUB_REF_NAME#v}" --notes-file docs/RELEASE_NOTES.md

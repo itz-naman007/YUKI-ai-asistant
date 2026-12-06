@@ -156,7 +156,7 @@ export function route(raw: string, ctx: RouteContext): Route {
       kind: "local",
       reply:
         ctx.mode === "chat"
-          ? pick(["Hiii! How's your day going?", "Hey you~ What's up?", "Hello! I was getting bored, talk to me!"])
+          ? pick(["Hiii! How's your day going?", "Hey! What's up?", "Hello! I was getting bored, talk to me!"])
           : pick(["Hi! What are we studying today?", "Hello! Ready when you are.", "Hey! Ask me anything, or share your screen and I'll take a look."]),
     };
   if (/^(thanks|thank you|thank you so much|thx|cheers|great|awesome|perfect|got it|ok(ay)?|cool)$/.test(t))
@@ -173,7 +173,7 @@ export function route(raw: string, ctx: RouteContext): Route {
       kind: "local",
       reply:
         ctx.mode === "chat"
-          ? pick([`It's me, ${n}. Did you forget already?`, `I'm ${n}... yours, remember?`])
+          ? pick([`It's me, ${n}. Did you forget already?`, `I'm ${n}, your desktop buddy!`])
           : `I'm ${n}, your study companion. I run mostly on your own computer, and I only look at your screen when you share it.`,
     };
   }

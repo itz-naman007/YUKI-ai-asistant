@@ -25,7 +25,7 @@ export interface Settings {
   handsFree: boolean;
   vadSensitivity: number;
   speakResponses: boolean;
-  avatarMode: "anime" | "3d" | "2d" | "off";
+  avatarMode: "3d" | "off";
   quality: "low" | "high";
   customAvatar: string;
   layout: "compact" | "expanded";
@@ -35,7 +35,6 @@ export interface Settings {
   typingMode: "auto" | "type" | "paste";
   settingsVersion: number;
   uiMode: "companion" | "study";
-  character: string;
   avatarScale: number;
   alwaysOnTop: boolean;
   clickThrough: boolean;
@@ -178,7 +177,6 @@ export const api = {
   setClickThrough: (enabled: boolean) => invoke<void>("set_click_through", { enabled }),
   resetPosition: () => invoke<void>("reset_position"),
   quitApp: () => invoke<void>("quit_app"),
-  yukiPersona: () => invoke<string>("yuki_persona"),
   ttsWarmup: () => invoke<void>("tts_warmup"),
   chatSend: (args: ChatArgs, onEvent: (e: ChatEvent) => void) => {
     const ch = new Channel<ChatEvent>();

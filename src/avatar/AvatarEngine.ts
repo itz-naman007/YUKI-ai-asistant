@@ -101,22 +101,10 @@ export class AvatarEngine {
     this.model = gltf.scene;
     this.parts = {};
     this.morphs = {};
-    const gradient = toonGradient();
     this.model.traverse((o) => {
       if (o.name) this.parts[o.name] = o;
       const m = o as THREE.Mesh;
       if (m.isMesh) {
-        // Cheap cel shading for the bundled avatar; keep PBR for custom models.
-        if (!buffer) {
-          const src = m.material as THREE.MeshStandardMaterial;
-          m.material = new THREE.MeshToonMaterial({
-            color: src.color,
-            gradientMap: gradient,
-            transparent: src.transparent,
-            opacity: src.opacity,
-          });
-          src.dispose();
-        }
         if (m.morphTargetDictionary) {
           for (const [name, index] of Object.entries(m.morphTargetDictionary)) {
             (this.morphs[name] ||= []).push({ mesh: m, index });
@@ -139,7 +127,7 @@ export class AvatarEngine {
       const a = parser.associations.get(o);
       return (a?.meshes !== undefined && parser.json.meshes?.[a.meshes]?.name) || o.name;
     };
-    this.bone = buffer ? BoneRig.detect(this.model, gltf.animations, nameOf, this.quality === "low" ? 768 : 2048) : null;
+    this.bone = BoneRig.detect(this.model, gltf.animations, nameOf, this.quality === "low" ? 768 : 2048);
     if (this.bone) {
       this.parts.HeadPivot = undefined;
       this.bone.setLowQuality(this.quality === "low");
@@ -327,7 +315,7 @@ export class AvatarEngine {
       return;
     }
 
-    // ---- apply to the bundled rig ----
+    // ---- models without a face-bone rig ----
     const P = this.parts;
     const head = P.HeadPivot;
     if (head) {
@@ -335,23 +323,6 @@ export class AvatarEngine {
       head.rotation.y = Math.sin(t * 0.33) * 0.09 + (s === "thinking" ? 0.14 : 0);
       head.rotation.z = Math.sin(t * 0.5) * 0.02 + v.tiltZ;
     }
-    if (P.Body) P.Body.scale.y = 1 + Math.sin(t * 1.7) * 0.01;
-    for (const side of ["L", "R"]) {
-      const eye = P[`Eye${side}`];
-      if (eye) {
-        eye.scale.y = Math.max(0.08, 1 - v.blink);
-        eye.position.x = (side === "L" ? -0.165 : 0.165) + v.lookX;
-        eye.position.y = 0.03 + v.lookY;
-      }
-      const brow = P[`Brow${side}`];
-      if (brow) brow.position.y = 0.17 + v.brow + v.mouth * 0.01;
-    }
-    if (P.MouthInner) P.MouthInner.scale.y = 0.08 + v.mouth * 0.75;
-    if (P.Smile) {
-      P.Smile.scale.y = v.smile * (1 - v.mouth * 0.6);
-      P.Smile.scale.x = 1 + v.mouth * 0.15;
-    }
-
     // ---- apply to blendshape rigs (custom avatars) ----
     this.setMorph(["jawOpen", "mouthOpen", "viseme_aa", "MouthOpen", "A"], v.mouth);
     this.setMorph(["eyeBlinkLeft", "eyeBlink_L", "Blink_L"], v.blink);
@@ -379,14 +350,6 @@ export class AvatarEngine {
     this.renderer.dispose();
     this.renderer.forceContextLoss();
   }
-}
-
-function toonGradient() {
-  const data = new Uint8Array([90, 90, 90, 255, 180, 180, 180, 255, 255, 255, 255, 255]);
-  const tex = new THREE.DataTexture(data, 3, 1, THREE.RGBAFormat);
-  tex.minFilter = tex.magFilter = THREE.NearestFilter;
-  tex.needsUpdate = true;
-  return tex;
 }
 
 function disposeObject(o: THREE.Object3D) {

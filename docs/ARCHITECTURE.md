@@ -14,7 +14,7 @@
 ```mermaid
 flowchart TB
     subgraph UI["🖼️ Interface: React + TypeScript in WebView2"]
-        Avatar["Avatar<br/>2D rig / Three.js"]
+        Avatar["Avatar<br/>Three.js"]
         Brain["Brain<br/>router + orchestrator"]
         Voice["Voice<br/>mic, VAD, speech queue"]
         Panels["Panels<br/>chat, study, settings"]
@@ -51,8 +51,7 @@ flowchart TB
 |---|---|---|
 | App shell | **Tauri 2** | A small binary that uses the WebView2 already in Windows |
 | Interface | React 19, TypeScript, Vite, Tailwind 4, zustand | Fast to build, small output |
-| 2D avatar | SVG layers rasterised once, composited on a canvas | Crisp at any size, very few CPU cycles |
-| 3D avatar | Plain Three.js | Exact control of the render loop; loaded only if chosen |
+| Avatar | Plain Three.js | Exact control of the render loop and frame rate |
 | Speech to text | whisper.cpp, one process per utterance | Uses no memory between sentences |
 | Text to speech | Kokoro through sherpa-onnx, or Piper | Persistent process, so sentences follow each other quickly |
 | OCR | `Windows.Media.Ocr` | Built into Windows |
@@ -134,12 +133,12 @@ The window is a rectangle but only Yuki should catch the mouse. The interface re
 
 ## 8. Avatar
 
-| | 2D anime (default) | 3D |
-|---|---|---|
-| Source | Hand-written SVG, about 25 layers | Bundled `avatar.glb` or your own |
-| Face | Expressions, blinking, lip sync | Blendshapes, or face bones on rigs without them |
-| Frame rate | 12 idle, 24 speaking | 12 idle, 30 speaking |
-| Hidden or minimised | 0 fps | 0 fps |
+| | |
+|---|---|
+| Source | Bundled `public/avatar.glb`, or your own `.glb` |
+| Face | Drives face bones (jaw, eyelids, lip corners), or blendshapes if the model has them |
+| Life | Blinking, gaze that follows the mouse, breathing, head gestures |
+| Frame rate | 12 fps idle, 30 speaking, 0 when hidden or minimised |
 
 Lip sync measures the loudness of the audio before the volume control, so it works at any volume.
 

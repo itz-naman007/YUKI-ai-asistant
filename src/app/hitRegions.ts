@@ -1,5 +1,5 @@
 // Tells the native side which parts of the transparent window should catch the mouse:
-// the character's silhouette (head, hair, body boxes) plus any visible panel marked data-hit.
+// the character plus any visible panel marked data-hit.
 // Everything else passes clicks through to the apps behind Yuki.
 import { useEffect } from "react";
 import { api } from "../lib/ipc";
@@ -16,14 +16,6 @@ function collect(): [number, number, number, number][] {
   if (document.querySelector("[data-modal]")) {
     out.push([0, 0, window.innerWidth, window.innerHeight]);
     return out;
-  }
-  for (const part of ["head", "body", "hairBack"]) {
-    const el = document.querySelector(`[data-part="${part}"]`);
-    if (el) {
-      const r = el.getBoundingClientRect();
-      // the long back hair is wide at the bottom; only its upper two thirds are worth grabbing
-      push(part === "hairBack" ? new DOMRect(r.left + r.width * 0.12, r.top, r.width * 0.76, r.height * 0.66) : r);
-    }
   }
   document.querySelectorAll("[data-avatar-hit], canvas").forEach((el) => push(el.getBoundingClientRect()));
   document.querySelectorAll("[data-hit]").forEach((el) => push(el.getBoundingClientRect(), 2));

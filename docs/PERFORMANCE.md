@@ -12,7 +12,7 @@ Measured on 2026-12-01 on the development machine: i5-12500H (16 threads), 15.7 
 |---|---|---|---|---|
 | Idle, 3D avatar, normal quality (10 fps) | 7.5 % | 0.47 % | 295 MB* | 584 MB* |
 | Idle, 3D avatar, low-performance mode (6 fps, 0.75× resolution, no AA) | 2.2 % | 0.14 % | 188 MB | 464 MB |
-| Idle, 2D avatar | 0.47 % | 0.03 % | 185 MB | 466 MB |
+| Idle, 2D avatar (up to 0.3) | 0.47 % | 0.03 % | 185 MB | 466 MB |
 | Idle, avatar hidden | 0.10 % | 0.01 % | 183 MB | 465 MB |
 | Minimised, 3D avatar (after fix) | 0.36 % | 0.02 % | 186 MB | 420 MB |
 | Minimised, 3D avatar (before fix) | 6.2 % | 0.39 % | 196 MB | 480 MB |

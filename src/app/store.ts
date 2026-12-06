@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import type { EnginesStatus, ScreenSource, Settings, StudyMode } from "../lib/ipc";
-import type { Expression } from "../avatar/anime/characters";
+import type { Expression } from "../avatar/expression";
 
 export type Status = "idle" | "listening" | "transcribing" | "thinking" | "speaking";
 export type Panel = "chat" | "study" | "settings" | "usage";

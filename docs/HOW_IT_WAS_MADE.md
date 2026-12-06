@@ -19,6 +19,7 @@ timeline
     Personality : Kokoro voice : Chat mode : Web search
     Livelier : Eye movement : Mouse-following gaze
     Yuki 0.3 : New name : Bug audit : Documentation
+    Yuki 0.4 : One 3D character : Friend-style Chat mode : Public installer
 ```
 
 ## Built step by step
@@ -36,7 +37,7 @@ A language model is slow for "mute" or "what is 18% of 450". The router handles 
 Sharing a window captures a picture, Windows OCR turns it into text, and a filter keeps the relevant lines: an error message and the code around it, for example.
 
 ### 5. A body
-Live2D was considered, but its runtime and models carry their own licences. The 2D character is drawn in code as about 25 SVG layers instead. Animating SVG directly is expensive, so each layer is turned into a bitmap once and moved on a canvas.
+Live2D was considered, but its runtime and models carry their own licences. The first companion was drawn in code as about 25 SVG layers instead. Animating SVG directly is expensive, so each layer was turned into a bitmap once and moved on a canvas. Version 0.4 replaced it with a single 3D character whose face bones are animated live.
 
 ### 6. A presence
 The hard part of a transparent window is the mouse: clicks on empty space must reach the app behind. A background thread checks whether the cursor is over her.

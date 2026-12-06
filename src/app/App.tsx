@@ -142,7 +142,7 @@ function Controls({ show }: { show: boolean }) {
           onClick={() => updateSettings({ micEnabled: !micOn })}
         />
         <Btn
-          icon={s.studyMode === "chat" ? "heart" : "book"}
+          icon={s.studyMode === "chat" ? "sparkle" : "book"}
           title={s.studyMode === "chat" ? "Chat mode (click for Study mode)" : "Study mode (click for Chat mode)"}
           on={s.studyMode === "chat"}
           onClick={() => updateSettings({ studyMode: s.studyMode === "chat" ? "study" : "chat" })}

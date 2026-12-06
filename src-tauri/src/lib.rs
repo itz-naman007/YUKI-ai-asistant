@@ -255,7 +255,6 @@ pub fn run() {
             commands::set_click_through,
             commands::reset_position,
             commands::quit_app,
-            commands::yuki_persona,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Yuki");

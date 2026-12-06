@@ -576,12 +576,6 @@ pub fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
-/// The built-in "Yuki" chat personality (used to fill the Chat-mode personality box).
-#[tauri::command]
-pub fn yuki_persona() -> String {
-    crate::settings::YUKI_PERSONA.to_string()
-}
-
 /// "Wednesday, 2 December 2026" in the local time zone (Windows API, no extra crates).
 fn today_text() -> String {
     use windows::Win32::Foundation::SYSTEMTIME;
