@@ -66,8 +66,3 @@ pub fn copy(text: &str) -> Result<()> {
     cb.set_text(text.to_string())?;
     Ok(())
 }
-
-pub fn read_clipboard() -> Result<String> {
-    let mut cb = arboard::Clipboard::new()?;
-    Ok(cb.get_text().unwrap_or_default())
-}

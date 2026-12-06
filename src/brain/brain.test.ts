@@ -34,7 +34,7 @@ describe("router", () => {
   const kind = (t: string, c: Partial<RouteContext> = {}) => route(t, { ...ctx, ...c });
   it("handles commands locally", () => {
     expect(kind("Stop.")).toMatchObject({ kind: "command", command: { type: "stop" } });
-    expect(kind("hey lumi, mute")).toMatchObject({ command: { type: "mute", on: true } });
+    expect(kind("hey yuki, mute")).toMatchObject({ command: { type: "mute", on: true } });
     expect(kind("share my screen")).toMatchObject({ command: { type: "share", on: true } });
     expect(kind("stop sharing")).toMatchObject({ command: { type: "share", on: false } });
     expect(kind("switch to chat mode")).toMatchObject({ command: { type: "mode", mode: "chat" } });
@@ -96,7 +96,18 @@ describe("router", () => {
   });
   it("introduces herself by her configured name", () => {
     const r = kind("what is your name", { name: "Yuki", mode: "chat" });
-    expect(r.kind === "local" && /Yuki/.test(r.reply) && !/Lumi/.test(r.reply)).toBe(true);
+    expect(r.kind === "local" && /Yuki/.test(r.reply) ).toBe(true);
+  });
+  it("understands commands and greetings addressed to her", () => {
+    expect(kind("Yuki, mute")).toMatchObject({ command: { type: "mute", on: true } });
+    expect(kind("Hey Mika, stop", { name: "Mika" })).toMatchObject({ command: { type: "stop" } });
+    expect(kind("hello yuki").kind).toBe("local");
+    expect(kind("hi Yuki!").kind).toBe("local");
+    expect(kind("Yuki").kind).toBe("llm");
+  });
+  it("speaks Hindi sentences", () => {
+    const c = new SpeechChunker();
+    expect([...c.push("नमस्ते दोस्त कैसे हो। मैं ठीक हूँ।"), ...c.end()].length).toBeGreaterThan(0);
   });
   it("does not type without a previous answer", () => {
     expect(kind("type the answer", { hasLastAnswer: false }).kind).toBe("llm");
@@ -155,13 +166,13 @@ describe("screen context", () => {
 });
 
 describe("hands-free noise filter", async () => {
-  const { isLikelyNoise, mentionsLumi } = await import("./assistant");
+  const { isLikelyNoise, mentionsName } = await import("./assistant");
   it("recognises her name in common whisper spellings", () => {
-    expect(mentionsLumi("Lumi, what is a heap?")).toBe(true);
-    expect(mentionsLumi("hey loomy explain this")).toBe(true);
-    expect(mentionsLumi("In this episode, I will see you in the next video.")).toBe(false);
-    expect(mentionsLumi("luminous materials")).toBe(false);
-    expect(mentionsLumi("Yuki, are you there?")).toBe(true);
+    expect(mentionsName("Yuki, what is a heap?")).toBe(true);
+    expect(mentionsName("hey yuuki explain this")).toBe(true);
+    expect(mentionsName("In this episode, I will see you in the next video.")).toBe(false);
+    expect(mentionsName("luminous materials")).toBe(false);
+    expect(mentionsName("Yuki, are you there?")).toBe(true);
   });
   it("drops short non-command fragments, keeps commands and real questions", () => {
     expect(isLikelyNoise("There'll be.")).toBe(true);

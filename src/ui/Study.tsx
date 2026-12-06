@@ -110,9 +110,12 @@ function Materials() {
     const paths = Array.isArray(p) ? p : p ? [p] : [];
     if (!paths.length) return;
     setBusy(true);
-    const res = await api.materialsImport(paths);
+    try {
+      useStore.getState().showToast((await api.materialsImport(paths)).join(" · "));
+    } catch (e) {
+      useStore.getState().showToast(`Import failed: ${e}`);
+    }
     setBusy(false);
-    useStore.getState().showToast(res.join(" · "));
     void load();
   };
   return (

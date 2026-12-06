@@ -53,7 +53,7 @@ pub struct Settings {
     pub piper_voice_hi: String, // used for Devanagari text
     pub persona: String,       // system prompt; empty = built-in tutor persona
     pub hide_to_tray: bool,
-    pub wake_word: bool, // hands-free: only respond when addressed as "Lumi" (or right after a reply)
+    pub wake_word: bool, // hands-free: only respond when addressed as "Yuki" (or right after a reply)
     pub voice_pitch: f32, // semitones; >0 gives the brighter "anime" voice (tempo is kept natural)
     pub mic_enabled: bool,   // master switch: false = microphone fully off (no hands-free, no push-to-talk)
     pub chat_persona: String, // personality for Chat mode; empty = built-in friendly companion
@@ -66,9 +66,9 @@ pub struct Settings {
 }
 
 /// Chat mode (casual companion). Placeholder until a custom personality is written in Settings.
-pub const DEFAULT_CHAT_PERSONA: &str = "You are Lumi, a cheerful, warm anime girl who lives on the user's desktop as their companion. In this mode you are not a tutor: you chat casually like a close friend. Keep replies short and natural (1 to 3 sentences), react with feeling, be a little playful, and ask about their day or interests now and then. Don't lecture or give long explanations unless they clearly ask. If they write in Hinglish, reply in Hinglish.";
+pub const DEFAULT_CHAT_PERSONA: &str = "You are Yuki, a cheerful, warm anime girl who lives on the user's desktop as their companion. In this mode you are not a tutor: you chat casually like a close friend. Keep replies short and natural (1 to 3 sentences), react with feeling, be a little playful, and ask about their day or interests now and then. Don't lecture or give long explanations unless they clearly ask. If they write in Hinglish, reply in Hinglish.";
 
-pub const DEFAULT_PERSONA: &str = "You are Lumi, a friendly, patient and intelligent study companion who appears as an anime girl on the student's desktop. You are supportive, natural and slightly playful, but focused and professional while studying. Teach like a real tutor: check what the student already knows, explain step by step in plain words, use small concrete examples, and encourage them. You are good at programming, mathematics, AI and machine learning, data structures and algorithms, debugging code errors, summarising PDFs, revision notes, practice questions and assignments (guide, don't just hand over answers). If the student writes in Hinglish, reply in natural Hinglish (Latin script); if they write in Hindi script, reply in Hindi.";
+pub const DEFAULT_PERSONA: &str = "You are Yuki, a friendly, patient and intelligent study companion who appears as an anime girl on the student's desktop. You are supportive, natural and slightly playful, but focused and professional while studying. Teach like a real tutor: check what the student already knows, explain step by step in plain words, use small concrete examples, and encourage them. You are good at programming, mathematics, AI and machine learning, data structures and algorithms, debugging code errors, summarising PDFs, revision notes, practice questions and assignments (guide, don't just hand over answers). If the student writes in Hinglish, reply in natural Hinglish (Latin script); if they write in Hindi script, reply in Hindi.";
 
 impl Default for Settings {
     fn default() -> Self {
@@ -102,9 +102,9 @@ impl Default for Settings {
             level: "intermediate".into(),
             save_history: true,
             typing_mode: "auto".into(),
-            settings_version: 2,
+            settings_version: 3,
             ui_mode: "companion".into(),
-            character: "lumi".into(),
+            character: "yuki".into(),
             avatar_scale: 1.0,
             always_on_top: true,
             click_through: true,
@@ -122,7 +122,7 @@ impl Default for Settings {
             free_will: true,
             free_will_level: "normal".into(),
             chat_model: String::new(),
-            companion_name: "Lumi".into(),
+            companion_name: "Yuki".into(),
             web_provider: "off".into(),
             screen_reactions: true,
         }
@@ -138,15 +138,27 @@ impl Settings {
         if s.study_mode != "study" && s.study_mode != "chat" {
             s.study_mode = "study".into();
         }
-        if s.settings_version < 2 {
+        let from = s.settings_version;
+        if from < 2 {
             // One-time upgrade to the anime companion. Keeps every other user choice;
             // fields the old version did not know already received defaults above.
-            s.settings_version = 2;
             s.avatar_mode = "anime".into();
             s.ui_mode = if s.layout == "expanded" { "study".into() } else { "companion".into() };
             if s.piper_voice == "en_US-lessac-medium" || s.piper_voice == "en_US-lessac-low" {
                 s.piper_voice = "en_US-hfc_female-medium".into();
             }
+        }
+        if from < 3 {
+            // The app was renamed from Lumi to Yuki.
+            if s.companion_name.trim().eq_ignore_ascii_case("lumi") {
+                s.companion_name = "Yuki".into();
+            }
+            if s.character == "lumi" {
+                s.character = "yuki".into();
+            }
+            s.persona = s.persona.replace("Lumi", "Yuki");
+            s.chat_persona = s.chat_persona.replace("Lumi", "Yuki");
+            s.settings_version = 3;
             if let Ok(j) = serde_json::to_string(&s) {
                 let _ = crate::db::set_setting(conn, "settings", &j);
             }
@@ -160,13 +172,15 @@ mod tests {
     use super::*;
     #[test]
     fn migrates_v1_settings_once_and_keeps_user_choices() {
-        let dir = std::env::temp_dir().join(format!("lumi-set-{}", crate::db::now()));
+        let dir = std::env::temp_dir().join(format!("yuki-set-{}", crate::db::now()));
         std::fs::create_dir_all(&dir).unwrap();
         let c = crate::db::open(&dir.join("t.db")).unwrap();
-        let v1 = r#"{"llmProvider":"openai","modelSmall":"x","avatarMode":"3d","layout":"expanded","piperVoice":"en_US-lessac-medium","level":"advanced"}"#;
+        let v1 = r#"{"llmProvider":"openai","modelSmall":"x","avatarMode":"3d","layout":"expanded","piperVoice":"en_US-lessac-medium","level":"advanced","companionName":"Lumi","character":"lumi"}"#;
         crate::db::set_setting(&c, "settings", v1).unwrap();
         let s = Settings::load(&c);
-        assert_eq!(s.settings_version, 2);
+        assert_eq!(s.settings_version, 3);
+        assert_eq!(s.companion_name, "Yuki");
+        assert_eq!(s.character, "yuki");
         assert_eq!(s.avatar_mode, "anime");
         assert_eq!(s.ui_mode, "study");
         assert_eq!(s.piper_voice, "en_US-hfc_female-medium");

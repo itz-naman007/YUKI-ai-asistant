@@ -78,7 +78,7 @@ export class SpeechChunker {
   private findBoundary(s: string, final: boolean): number {
     // First sentence can be short so speech starts quickly; later ones are batched a bit.
     const min = this.emitted === 0 ? 12 : 30;
-    const re = /([.!?;:])(\s+|$)|\n\s*\n|\n(?=\s*([-*+]|\d+\.)\s)/g;
+    const re = /([.!?;:।])(\s+|$)|\n\s*\n|\n(?=\s*([-*+]|\d+\.)\s)/g;
     let m: RegExpExecArray | null;
     while ((m = re.exec(s))) {
       const end = m.index + m[0].length;
@@ -94,7 +94,7 @@ export class SpeechChunker {
 
   private emit(raw: string, out: string[]) {
     const t = stripMarkdown(raw);
-    if (t.length > 1 && /[a-z0-9]/i.test(t)) {
+    if (t.length > 1 && /[\p{L}\p{N}]/u.test(t)) {
       out.push(t);
       this.emitted++;
     }

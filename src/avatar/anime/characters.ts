@@ -20,8 +20,8 @@ export interface Palette {
 }
 
 export const CHARACTERS: Record<string, Palette> = {
-  lumi: {
-    name: "Lumi (violet)",
+  hana: {
+    name: "Hana (violet)",
     hair: "#4a3d86",
     hairLight: "#8f80d8",
     hairShade: "#2c2457",

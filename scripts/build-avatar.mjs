@@ -1,4 +1,4 @@
-// Builds the default Lumi avatar as a small GLB (public/avatar.glb).
+// Builds the default Yuki avatar as a small GLB (public/avatar.glb).
 // The model is original and stylised; parts are named so the runtime can animate them
 // (HeadPivot, EyeL/EyeR, BrowL/BrowR, MouthInner, Smile, Body).
 import * as THREE from "three";

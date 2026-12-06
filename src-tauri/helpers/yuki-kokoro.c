@@ -1,11 +1,11 @@
-// lumi-kokoro: keeps a Kokoro TTS model loaded (via the sherpa-onnx C API) and synthesises one request
-// per stdin line, so Lumi gets natural voices without paying the model-load cost on every sentence.
+// yuki-kokoro: keeps a Kokoro TTS model loaded (via the sherpa-onnx C API) and synthesises one request
+// per stdin line, so Yuki gets natural voices without paying the model-load cost on every sentence.
 //
-// usage:  lumi-kokoro.exe <model.onnx> <voices.bin> <tokens.txt> <lexicon[,lexicon]> <threads> [espeak-ng-data] [dict]
+// usage:  yuki-kokoro.exe <model.onnx> <voices.bin> <tokens.txt> <lexicon[,lexicon]> <threads> [espeak-ng-data] [dict]
 // stdin:  <speaker_id>\t<speed>\t<output.wav>\t<text>\n      (UTF-8)
 // stdout: "READY <sample_rate>" once, then "OK <output.wav>" or "ERR <message>" per request.
 //
-// build:  cl /nologo /O2 /utf-8 lumi-kokoro.c /I <sherpa>\include /link <sherpa>\lib\sherpa-onnx-c-api.lib
+// build:  cl /nologo /O2 /utf-8 yuki-kokoro.c /I <sherpa>\include /link <sherpa>\lib\sherpa-onnx-c-api.lib
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

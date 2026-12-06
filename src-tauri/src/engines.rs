@@ -25,9 +25,16 @@ pub fn piper_exe(data: &Path) -> PathBuf {
 pub fn kokoro_dir(data: &Path) -> PathBuf {
     engines_dir(data).join("kokoro")
 }
+/// Installations made before the rename contain "lumi-kokoro.exe" (same program).
+pub fn kokoro_exe(data: &Path) -> PathBuf {
+    let d = kokoro_dir(data);
+    let old = d.join("lumi-kokoro.exe");
+    let new = d.join("yuki-kokoro.exe");
+    if !new.is_file() && old.is_file() { old } else { new }
+}
 pub fn kokoro_installed(data: &Path) -> bool {
     let d = kokoro_dir(data);
-    d.join("lumi-kokoro.exe").is_file() && d.join("model").join("model.onnx").is_file()
+    kokoro_exe(data).is_file() && d.join("model").join("model.onnx").is_file()
 }
 /// sherpa-onnx v1.13.x keeps the espeak fallback for words missing from the lexicon (v2 drops them).
 pub const SHERPA_ZIP: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-win-x64-shared-MD-Release.tar.bz2";
@@ -113,14 +120,17 @@ pub struct EnginesStatus {
 }
 
 pub fn status(data: &Path, stt_model: &str, voice: &str) -> EnginesStatus {
+    // a Kokoro voice needs neither Piper nor a Piper voice file
+    let kokoro = kokoro_installed(data);
+    let uses_kokoro = crate::tts::split_voice(voice).0 == "kokoro";
     EnginesStatus {
         whisper_bin: whisper_cli(data).is_file(),
         whisper_model: whisper_model(data, stt_model).is_file(),
-        piper_bin: piper_exe(data).is_file(),
-        piper_voice: piper_voice(data, voice).is_file(),
+        piper_bin: if uses_kokoro { kokoro } else { piper_exe(data).is_file() },
+        piper_voice: if uses_kokoro { kokoro } else { piper_voice(data, voice).is_file() },
         windows_ocr: crate::ocr::windows_ocr_available(),
         tesseract: which("tesseract.exe").is_some(),
-        kokoro: kokoro_installed(data),
+        kokoro,
         data_dir: data.display().to_string(),
     }
 }
@@ -224,7 +234,7 @@ pub async fn install(
         }
         ("kokoro", _) => {
             // helper exe ships with the app; runtime DLLs + model are downloaded (≈ 360 MB)
-            let helper = helper.ok_or_else(|| anyhow!("lumi-kokoro helper missing from the installation"))?;
+            let helper = helper.ok_or_else(|| anyhow!("yuki-kokoro helper missing from the installation"))?;
             let dir = kokoro_dir(data);
             let tmp = eng.join("kokoro-tmp");
             let _ = std::fs::remove_dir_all(&tmp);
@@ -250,7 +260,7 @@ pub async fn install(
             }
             copy_dir(&km.join("espeak-ng-data"), &dir.join("model").join("espeak-ng-data"))?;
             copy_dir(&km.join("dict"), &dir.join("model").join("dict"))?;
-            std::fs::copy(helper, dir.join("lumi-kokoro.exe"))?;
+            std::fs::copy(helper, dir.join("yuki-kokoro.exe"))?;
             let _ = std::fs::remove_dir_all(&tmp);
         }
         _ => return Err(anyhow!("unknown component {component}")),

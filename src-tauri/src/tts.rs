@@ -40,15 +40,15 @@ pub struct Tts {
 
 impl Tts {
     pub fn new() -> Self {
-        let out_dir = std::env::temp_dir().join("lumi-tts");
+        let out_dir = std::env::temp_dir().join("yuki-tts");
         let _ = std::fs::create_dir_all(&out_dir);
         Self { procs: Mutex::new(HashMap::new()), last_used: StdMutex::new(Instant::now()), counter: AtomicU64::new(0), out_dir }
     }
 
-    /// Kokoro (natural, expressive voices incl. anime-style Japanese speakers) via the lumi-kokoro helper.
+    /// Kokoro (natural, expressive voices incl. anime-style Japanese speakers) via the yuki-kokoro helper.
     async fn spawn_kokoro(&self, data: &Path) -> Result<Proc> {
         let dir = crate::engines::kokoro_dir(data);
-        let exe = dir.join("lumi-kokoro.exe");
+        let exe = crate::engines::kokoro_exe(data);
         let m = dir.join("model");
         if !exe.is_file() || !m.join("model.onnx").is_file() {
             return Err(anyhow!("Kokoro voice engine is not installed (Settings → Voice → Get)"));
@@ -156,7 +156,7 @@ impl Tts {
             let n = self.counter.fetch_add(1, Ordering::Relaxed);
             let out = self.out_dir.join(format!("s{}-{n}.wav", std::process::id()));
             let line = if voice == "kokoro" {
-                // tab-separated protocol of lumi-kokoro; speed is per request
+                // tab-separated protocol of yuki-kokoro; speed is per request
                 let clean: String = text.chars().map(|c| if c == '\t' || c == '\n' || c == '\r' { ' ' } else { c }).collect();
                 format!("{}\t{:.3}\t{}\t{}\n", speaker.unwrap_or(37), rate.clamp(0.5, 2.0), out.to_string_lossy(), clean)
             } else {
@@ -223,6 +223,6 @@ impl Tts {
 
 mod log {
     pub fn warn(s: &str) {
-        eprintln!("[lumi] {s}");
+        eprintln!("[yuki] {s}");
     }
 }

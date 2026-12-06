@@ -46,8 +46,8 @@ fn windows_ocr(img: &RgbaImage) -> Result<String> {
         let scale = target as f32 / longest as f32;
         owned = image::imageops::resize(
             img,
-            (img.width() as f32 * scale) as u32,
-            (img.height() as f32 * scale) as u32,
+            ((img.width() as f32 * scale) as u32).max(1),
+            ((img.height() as f32 * scale) as u32).max(1),
             image::imageops::FilterType::CatmullRom,
         );
         &owned
@@ -81,7 +81,7 @@ fn windows_ocr(img: &RgbaImage) -> Result<String> {
 }
 
 fn tesseract(img: &RgbaImage) -> Result<String> {
-    let p = std::env::temp_dir().join(format!("lumi-ocr-{}.png", std::process::id()));
+    let p = std::env::temp_dir().join(format!("yuki-ocr-{}.png", std::process::id()));
     img.save(&p)?;
     let out = std::process::Command::new("tesseract.exe")
         .arg(&p)

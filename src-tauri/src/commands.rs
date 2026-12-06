@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tauri::ipc::{Channel, InvokeBody, Request, Response};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State};
 
 type R<T> = Result<T, String>;
 fn e<E: std::fmt::Display>(e: E) -> String {
@@ -40,13 +40,12 @@ pub fn has_api_key(provider: String) -> bool {
 pub fn voices_installed(state: State<AppState>) -> Vec<String> {
     let dir = engines::engines_dir(&state.data_dir).join("piper").join("voices");
     std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok())
-                .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".onnx")).map(String::from))
-                .chain(engines::kokoro_installed(&state.data_dir).then(|| "kokoro".to_string()))
-                .collect()
-        })
-        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".onnx")).map(String::from))
+        .chain(engines::kokoro_installed(&state.data_dir).then(|| "kokoro".to_string()))
+        .collect()
 }
 
 #[tauri::command]
@@ -58,7 +57,7 @@ pub fn engines_status(state: State<AppState>) -> engines::EnginesStatus {
 #[tauri::command]
 pub async fn engines_install(app: AppHandle, state: State<'_, AppState>, component: String, on_event: Channel<engines::DownloadEvent>) -> R<()> {
     use tauri::Manager;
-    let helper = app.path().resource_dir().ok().map(|d| d.join("helpers").join("lumi-kokoro.exe")).filter(|p| p.is_file());
+    let helper = app.path().resource_dir().ok().map(|d| d.join("helpers").join("yuki-kokoro.exe")).filter(|p| p.is_file());
     match engines::install(&state.http, &state.data_dir, &component, &on_event, helper.as_deref()).await {
         Ok(()) => {
             let _ = on_event.send(engines::DownloadEvent::Done);
@@ -244,6 +243,9 @@ pub async fn chat_send(state: State<'_, AppState>, args: ChatArgs, on_event: Cha
         &context::normalize(&args.text),
         args.screen_text.as_deref().unwrap_or(""),
         &notes.join("|"),
+        &s.companion_name,
+        &s.persona,
+        &s.max_tokens.to_string(),
     ]);
     if cacheable {
         let hit = db::cache_get(&state.db.lock().unwrap(), &key).ok().flatten();
@@ -417,7 +419,7 @@ pub struct Target {
     title: String,
 }
 
-/// The window the student was using before Lumi; shown in the typing confirmation.
+/// The window the student was using before Yuki; shown in the typing confirmation.
 #[tauri::command]
 pub fn typing_target() -> Option<Target> {
     crate::focus::last_target().map(|(hwnd, title)| Target { hwnd, title })
@@ -464,10 +466,6 @@ pub async fn automation_scroll(amount: i32, target: isize) -> R<()> {
 pub fn clipboard_copy(text: String) -> R<()> {
     automation::copy(&text).map_err(e)
 }
-#[tauri::command]
-pub fn clipboard_read() -> R<String> {
-    automation::read_clipboard().map_err(e)
-}
 
 #[tauri::command]
 pub fn emergency_stop(app: AppHandle) {
@@ -501,10 +499,9 @@ pub async fn materials_import(state: State<'_, AppState>, paths: Vec<String>) ->
     let mut out = Vec::new();
     for p in paths {
         let path = std::path::PathBuf::from(&p);
-        let r = {
-            let mut c = state.db.lock().unwrap();
-            materials::import(&mut c, &path)
-        };
+        let p2 = path.clone();
+        let parsed = tauri::async_runtime::spawn_blocking(move || materials::load_chunks(&p2)).await.map_err(e)?;
+        let r = parsed.and_then(|chunks| materials::import(&mut state.db.lock().unwrap(), &path, &chunks));
         let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or(p);
         out.push(match r {
             Ok((_, n)) => format!("{name}: {n} sections indexed"),
@@ -539,11 +536,6 @@ pub fn read_avatar_file(path: String) -> R<Response> {
         return Err("Avatar file too large (max 30 MB)".into());
     }
     Ok(Response::new(bytes))
-}
-
-#[tauri::command]
-pub fn emit_ready(app: AppHandle) {
-    let _ = app.emit("backend-ready", true);
 }
 
 #[tauri::command]

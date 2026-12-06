@@ -65,6 +65,18 @@ function Bubble() {
 }
 
 // ---------------------------------------------------------------- floating controls
+// module-level: defined inside Controls it would remount on every render and lose clicks
+const Btn = (p: { icon: string; title: string; on?: boolean; danger?: boolean; onClick: () => void }) => (
+  <button
+    onClick={p.onClick}
+    title={p.title}
+    aria-label={p.title}
+    className={`grid h-7 w-7 place-items-center rounded-full transition hover:bg-white/15 ${p.on ? "text-teal" : p.danger ? "text-rose" : "text-white/85"}`}
+  >
+    <Icon name={p.icon} size={16} />
+  </button>
+);
+
 function Controls({ show }: { show: boolean }) {
   const s = useStore((st) => st.settings!);
   const status = useStore((st) => st.status);
@@ -78,16 +90,6 @@ function Controls({ show }: { show: boolean }) {
   const busy = status === "thinking" || status === "speaking";
   const win = getCurrentWindow();
   const micOn = s.micEnabled !== false;
-  const Btn = (p: { icon: string; title: string; on?: boolean; danger?: boolean; onClick: () => void }) => (
-    <button
-      onClick={p.onClick}
-      title={p.title}
-      aria-label={p.title}
-      className={`grid h-7 w-7 place-items-center rounded-full transition hover:bg-white/15 ${p.on ? "text-teal" : p.danger ? "text-rose" : "text-white/85"}`}
-    >
-      <Icon name={p.icon} size={16} />
-    </button>
-  );
   return (
     <div
       data-hit={show ? "" : undefined}
@@ -158,7 +160,7 @@ function Controls({ show }: { show: boolean }) {
           }}
         />
         <Btn icon="minus" title="Minimize" onClick={() => win.minimize()} />
-        <Btn icon="close" title={s.hideToTray ? "Hide to tray" : "Exit Lumi"} onClick={() => (s.hideToTray ? win.hide() : api.quitApp())} />
+        <Btn icon="close" title={s.hideToTray ? "Hide to tray" : "Exit Yuki"} onClick={() => (s.hideToTray ? win.hide() : api.quitApp())} />
       </div>
     </div>
   );
@@ -191,7 +193,7 @@ function QuickInput() {
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => e.key === "Escape" && set({ inputOpen: false })}
-        placeholder="Ask Lumi anything…"
+        placeholder="Ask Yuki anything…"
         className="min-w-0 flex-1 !rounded-xl !border-0 !bg-white/10"
       />
       <button className="btn btn-primary !h-9 !w-9 !rounded-xl !p-0" title="Send" disabled={!text.trim()}>
@@ -293,7 +295,7 @@ function CompanionColumn() {
         {s.avatarMode === "off" ? (
           <div className="grid h-full place-items-end justify-center pb-16">
             <div data-avatar-hit className="grid h-20 w-20 place-items-center rounded-full bg-gradient-to-br from-violet to-teal text-2xl font-bold text-base shadow-xl">
-              L
+              Y
             </div>
           </div>
         ) : (

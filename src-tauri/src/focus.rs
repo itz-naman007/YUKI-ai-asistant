@@ -41,7 +41,7 @@ pub fn title(h: isize) -> String {
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
-/// The window the student used most recently before Lumi (handle, title).
+/// The window the student used most recently before Yuki (handle, title).
 pub fn last_target() -> Option<(isize, String)> {
     let h = LAST.load(Ordering::SeqCst);
     if h == 0 || !unsafe { IsWindow(Some(HWND(h as *mut _))) }.as_bool() {

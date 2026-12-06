@@ -33,7 +33,7 @@ impl Companion {
 
 pub fn start(app: AppHandle, hwnd: isize) {
     std::thread::Builder::new()
-        .name("lumi-companion".into())
+        .name("yuki-companion".into())
         .spawn(move || run(app, hwnd))
         .ok();
 }

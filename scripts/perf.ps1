@@ -1,4 +1,4 @@
-# Measures CPU and memory of Lumi including its WebView2 child processes.
+# Measures CPU and memory of Yuki including its WebView2 child processes.
 # Usage: powershell -File scripts\perf.ps1 [-Seconds 30] [-Label "idle 3D"]
 param([int]$Seconds = 30, [string]$Label = "sample", [switch]$Detail)
 
@@ -12,7 +12,7 @@ function Get-Tree([int]$rootId) {
   $ids | Select-Object -Unique
 }
 
-$root = Get-Process lumi -ErrorAction Stop | Sort-Object StartTime | Select-Object -First 1
+$root = Get-Process yuki -ErrorAction Stop | Sort-Object StartTime | Select-Object -First 1
 $ids = Get-Tree $root.Id
 $procs = $ids | ForEach-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }
 $before = @{}; foreach ($p in $procs) { $before[$p.Id] = $p.TotalProcessorTime.TotalMilliseconds }

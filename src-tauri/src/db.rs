@@ -264,7 +264,7 @@ mod tests {
     use super::*;
     #[test]
     fn schema_and_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("lumi-test-{}", now()));
+        let dir = std::env::temp_dir().join(format!("yuki-test-{}", now()));
         std::fs::create_dir_all(&dir).unwrap();
         let c = open(&dir.join("t.db")).unwrap();
         add_message(&c, 1, "user", "hi", "learning", "text").unwrap();

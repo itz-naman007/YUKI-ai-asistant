@@ -27,6 +27,7 @@ export class AvatarEngine {
   private camera = new THREE.PerspectiveCamera(26, 1, 0.1, 50);
   private clock = new THREE.Timer();
   private model: THREE.Object3D | null = null;
+  private modelTop = -Infinity; // highest visible point (top of the hair)
   private parts: Record<string, THREE.Object3D | undefined> = {};
   private morphs: Record<string, MorphRef[]> = {};
   private timer: number | null = null;
@@ -144,6 +145,14 @@ export class AvatarEngine {
       this.bone.setLowQuality(this.quality === "low");
     }
     this.scene.add(this.model);
+    this.model.updateMatrixWorld(true);
+    this.modelTop = -Infinity;
+    if (this.bone) {
+      // precise (skinned) bounds are slow, so they are measured once per model
+      this.model.traverseVisible((o) => {
+        if ((o as THREE.SkinnedMesh).isSkinnedMesh) this.modelTop = Math.max(this.modelTop, new THREE.Box3().setFromObject(o, true).max.y);
+      });
+    }
     this.frame();
     this.resize();
     this.schedule();
@@ -158,8 +167,11 @@ export class AvatarEngine {
       // head-and-shoulders: from just above the head to the chest
       const H = size.y;
       const tanHalf = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
-      const viewH = H * 0.4;
-      const center = new THREE.Vector3(head.x, head.y - H * 0.075, head.z);
+      // Head bones sit at the neck and anime hair is tall: frame up to the real top of the hair.
+      const top = Math.max(head.y + H * 0.125, Math.min(this.modelTop, head.y + H * 0.45)) + H * 0.015;
+      const bottom = head.y - H * 0.275;
+      const viewH = top - bottom;
+      const center = new THREE.Vector3(head.x, (top + bottom) / 2, head.z);
       const dist = Math.max((viewH / 2) / tanHalf, (H * 0.13) / (tanHalf * Math.max(0.3, this.camera.aspect)));
       this.camera.near = dist * 0.05;
       this.camera.far = dist * 20;

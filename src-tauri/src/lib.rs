@@ -6,6 +6,7 @@ mod engines;
 mod focus;
 mod llm;
 mod materials;
+mod migrate;
 mod ocr;
 mod screen;
 mod secrets;
@@ -61,12 +62,12 @@ pub fn toggle_visible(app: &AppHandle) {
 }
 
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "toggle", "Show / hide Lumi", true, None::<&str>)?;
+    let show = MenuItem::with_id(app, "toggle", "Show / hide Yuki", true, None::<&str>)?;
     let ct = MenuItem::with_id(app, "clickthrough", "Toggle click-through", true, None::<&str>)?;
     let reset = MenuItem::with_id(app, "reset", "Reset position", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit Lumi", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Yuki", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &ct, &reset, &quit])?;
-    let mut b = TrayIconBuilder::with_id("lumi").tooltip("Lumi").menu(&menu).show_menu_on_left_click(false);
+    let mut b = TrayIconBuilder::with_id("yuki").tooltip("Yuki").menu(&menu).show_menu_on_left_click(false);
     if let Some(icon) = app.default_window_icon() {
         b = b.icon(icon.clone());
     }
@@ -105,6 +106,14 @@ pub fn run() {
     let stop = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyX);
 
     tauri::Builder::default()
+        // must be first: a second launch just brings the running Yuki to the front
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -120,7 +129,9 @@ pub fn run() {
         .setup(move |app| {
             let data_dir = app.path().app_local_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
-            let conn = db::open(&data_dir.join("lumi.db"))?;
+            let (data_dir, db_file) = migrate::data_location(data_dir);
+            let conn = db::open(&data_dir.join(db_file))?;
+            migrate::fix_paths(&conn, &data_dir);
             let s = settings::Settings::load(&conn);
             if !s.save_history {
                 let _ = conn.execute("DELETE FROM messages", []);
@@ -147,7 +158,7 @@ pub fn run() {
                         ptt_label = label.to_string();
                         break;
                     }
-                    Err(e) => eprintln!("[lumi] {label} unavailable: {e}"),
+                    Err(e) => eprintln!("[yuki] {label} unavailable: {e}"),
                 }
             }
             let stop_label = if gs.register(stop).is_ok() { "Ctrl+Alt+X" } else { "" };
@@ -164,8 +175,8 @@ pub fn run() {
                 }
             }
             build_tray(app)?;
-            // Keep Lumi out of its own screenshots (LUMI_ALLOW_CAPTURE=1 disables this for UI testing).
-            if std::env::var("LUMI_ALLOW_CAPTURE").is_err() {
+            // Keep Yuki out of its own screenshots (YUKI_ALLOW_CAPTURE=1 disables this for UI testing).
+            if std::env::var("YUKI_ALLOW_CAPTURE").is_err() {
                 if let Some(w) = app.get_webview_window("main") {
                     if let Ok(h) = w.hwnd() {
                         screen::exclude_from_capture(h.0 as isize);
@@ -186,10 +197,18 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|w, ev| {
-            if let tauri::WindowEvent::Destroyed = ev {
-                if let Some(s) = w.app_handle().try_state::<AppState>() {
-                    tauri::async_runtime::block_on(s.tts.shutdown());
+            let Some(s) = w.app_handle().try_state::<AppState>() else { return };
+            match ev {
+                // Alt+F4 / taskbar close follow the same "hide to tray" choice as the close button
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    let hide = settings::Settings::load(&s.db.lock().unwrap()).hide_to_tray;
+                    if hide {
+                        api.prevent_close();
+                        let _ = w.hide();
+                    }
                 }
+                tauri::WindowEvent::Destroyed => tauri::async_runtime::block_on(s.tts.shutdown()),
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -218,7 +237,6 @@ pub fn run() {
             commands::automation_run,
             commands::automation_scroll,
             commands::clipboard_copy,
-            commands::clipboard_read,
             commands::emergency_stop,
             commands::cards_add,
             commands::cards_due,
@@ -230,7 +248,6 @@ pub fn run() {
             commands::materials_remove,
             commands::materials_search,
             commands::read_avatar_file,
-            commands::emit_ready,
             commands::hotkeys,
             commands::typing_target,
             commands::voices_installed,
@@ -241,5 +258,5 @@ pub fn run() {
             commands::yuki_persona,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Lumi");
+        .expect("error while running Yuki");
 }

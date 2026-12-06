@@ -35,11 +35,11 @@ export function ScreenPicker() {
   return (
     <Modal onClose={close}>
       <div className="mb-1 flex items-center gap-2 text-sm font-semibold">
-        <Icon name="screen" /> Share your screen with Lumi
+        <Icon name="screen" /> Share your screen with Yuki
       </div>
       <p className="mb-3 text-xs leading-relaxed text-muted">
-        Lumi only looks when you ask a question about your screen (or capture). Text is read on this PC with Windows OCR; nothing is uploaded unless you
-        use a cloud model. Lumi's own window is never captured.
+        Yuki only looks when you ask a question about your screen (or capture). Text is read on this PC with Windows OCR; nothing is uploaded unless you
+        use a cloud model. Yuki's own window is never captured.
       </p>
       {err && <div className="mb-2 text-xs text-rose">{err}</div>}
       {!sources && !err && <div className="py-6 text-center text-xs text-muted">Finding windows…</div>}
@@ -97,7 +97,7 @@ export function ConfirmDialog() {
         <Icon name="keyboard" /> {c.title}
       </div>
       <p className="mb-2 text-xs leading-relaxed text-muted">
-        Lumi will {action === "paste" ? "paste" : "type"} this into the window below, at its cursor. It stops if that window loses focus, and{" "}
+        Yuki will {action === "paste" ? "paste" : "type"} this into the window below, at its cursor. It stops if that window loses focus, and{" "}
         <b className="text-ink">Ctrl+Alt+X</b> stops it at any time.
       </p>
       <div className="mb-2 flex items-center gap-2 rounded-xl bg-teal/10 px-3 py-2 text-xs text-[#c7fffb] ring-1 ring-teal/25">

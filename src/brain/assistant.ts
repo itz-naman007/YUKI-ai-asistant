@@ -1,6 +1,6 @@
 // The orchestrator: routes every input through local layers first, and only then the LLM.
 import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow, LogicalSize, LogicalPosition } from "@tauri-apps/api/window";
+import { currentMonitor, getCurrentWindow, PhysicalSize, PhysicalPosition } from "@tauri-apps/api/window";
 import type { Expression } from "../avatar/anime/characters";
 import { api, type ScreenSource, type Settings } from "../lib/ipc";
 import { useStore, type UiMessage } from "../app/store";
@@ -14,6 +14,15 @@ const S = () => useStore.getState();
 export const lecture = new LectureBuffer();
 let lectureTimer: number | undefined;
 let llmBusy = false;
+/** Bumped by every new request and every interruption; callbacks of older runs must stay silent. */
+let llmRun = 0;
+function beginRun() {
+  llmBusy = true;
+  return ++llmRun;
+}
+function endRun(run: number) {
+  if (run === llmRun) llmBusy = false;
+}
 let lastLevelSent = 0;
 
 // ---------------- voice ----------------
@@ -29,12 +38,14 @@ export const voice = new VoiceInput({
     try {
       const r = await api.sttTranscribe(wav);
       const hf = !pushToTalk;
-      const addressed = mentionsLumi(r.text) || Date.now() < conversationUntil;
+      const addressed = mentionsName(r.text) || Date.now() < conversationUntil;
       if (!r.text.trim() || (hf && isLikelyNoise(r.text)) || (hf && S().settings?.wakeWord && !addressed)) {
         S().set({ status: "idle" });
         return;
       }
       await handleInput(r.text, "voice");
+      // commands without a spoken reply ("scroll down", "open settings") end here
+      if (S().status === "transcribing") S().set({ status: "idle" });
     } catch (e) {
       S().set({ status: "idle" });
       S().showToast(String(e));
@@ -65,10 +76,10 @@ export function stripSelfAddress(text: string, name?: string) {
 }
 
 /** Whisper spells the name a few ways. */
-export function mentionsLumi(text: string): boolean {
+export function mentionsName(text: string): boolean {
   const n = (useStore.getState().settings?.companionName || "").trim();
   if (n && new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(text)) return true;
-  return /\b(hey |hi |ok |okay )?(lu+mi+e?|loo+mi+e?|lumee|loomy|lumy|lummy|lumi's|yu+ki+|yookie|yuuki|yukki)\b/i.test(text);
+  return /\b(hey |hi |ok |okay )?(yu+ki+e?|you ?ki+|yookie|yuuki|yukki)\b/i.test(text);
 }
 /** After she answers, follow-ups within this window don't need her name. */
 let conversationUntil = 0;
@@ -85,8 +96,12 @@ export function isLikelyNoise(text: string): boolean {
 }
 
 export function interrupt() {
+  const busy = llmBusy;
+  llmBusy = false;
+  llmRun++; // anything still streaming may no longer speak
   speaker.stop();
-  if (llmBusy) void api.chatCancel();
+  if (busy) void api.chatCancel();
+  if (S().status === "thinking") S().set({ status: "idle" });
 }
 
 // ---------------- init ----------------
@@ -119,7 +134,7 @@ export async function init() {
   await listen<boolean>("companion-hover", (e) => S().set({ hover: e.payload }));
   await listen<boolean>("click-through-changed", (e) => {
     void updateSettings({ clickThrough: e.payload });
-    S().showToast(e.payload ? "Click-through on: only Lumi herself catches the mouse." : "Click-through off.");
+    S().showToast(e.payload ? "Click-through on: only Yuki herself catches the mouse." : "Click-through off.");
   });
   await listen("emergency-stop", () => {
     interrupt();
@@ -140,7 +155,7 @@ export function express(e: Expression, ms = 3000) {
   S().set({ expression: e, expressionUntil: Date.now() + ms });
 }
 
-/** Picks a reaction from what Lumi is about to say (cheap keyword rules, no model call). */
+/** Picks a reaction from what Yuki is about to say (cheap keyword rules, no model call). */
 export function reactionFor(text: string): Expression | null {
   const t = text.slice(0, 200).toLowerCase();
   if (/^(great|correct|exactly|well done|nice|awesome|perfect|yes!|that's right|good job|excellent|bilkul|shabash)/.test(t.trim())) return "happy";
@@ -168,6 +183,10 @@ export async function updateSettings(p: Partial<Settings>) {
   const s = S().settings!;
   applySettings(s);
   await api.saveSettings(s);
+  if ((p.sttModel && p.sttModel !== before.sttModel) || (p.piperVoice && p.piperVoice !== before.piperVoice)) {
+    speaker.resetFallback();
+    void refreshEngines();
+  }
   const micOn = s.micEnabled !== false;
   if (p.micEnabled === false && before.micEnabled !== false) {
     interrupt();
@@ -176,7 +195,7 @@ export async function updateSettings(p: Partial<Settings>) {
     if (s.handsFree && micOn) await voice.startHandsFree().catch((e) => S().showToast(`Microphone: ${e}`));
     else if (!s.handsFree) await voice.close();
   }
-  if ((p.uiMode && p.uiMode !== before.uiMode) || (p.avatarScale && p.avatarScale !== before.avatarScale)) await setWindowSize(s, before);
+  if ((p.uiMode && p.uiMode !== before.uiMode) || (p.avatarScale && p.avatarScale !== before.avatarScale)) await setWindowSize(s, true);
   if (p.alwaysOnTop !== undefined) await getCurrentWindow().setAlwaysOnTop(p.alwaysOnTop);
   if (p.studyMode !== undefined || p.freeWill !== undefined || p.freeWillLevel !== undefined) scheduleFreeWill();
   if (p.studyMode !== undefined || p.speakResponses !== undefined || p.screenReactions !== undefined) scheduleScreenWatch(30_000);
@@ -189,23 +208,28 @@ export function companionSize(scale: number) {
 }
 export const STUDY_PANEL_W = 440;
 
-/** Resizes the window for the mode/scale while keeping the character's bottom-right corner in place. */
-async function setWindowSize(s: Settings, before?: Settings) {
+/** Resizes the window for the mode/scale while keeping the character's bottom-right corner in place.
+ * Calls are serialised: overlapping resizes (dragging the grip) would read half-applied sizes and drift. */
+let sizing: Promise<void> = Promise.resolve();
+function setWindowSize(s: Settings, anchor = false): Promise<void> {
+  sizing = sizing.then(() => applyWindowSize(s, anchor)).catch((e) => console.error(e));
+  return sizing;
+}
+async function applyWindowSize(s: Settings, anchor: boolean) {
   const w = getCurrentWindow();
   const c = companionSize(s.avatarScale);
-  const width = s.uiMode === "study" ? c.w + STUDY_PANEL_W : c.w;
-  const height = s.uiMode === "study" ? Math.max(c.h, 560) : c.h;
-  if (before) {
-    const sf = await w.scaleFactor();
-    const pos = (await w.outerPosition()).toLogical(sf);
-    const old = await w.outerSize();
-    const oldW = old.width / sf;
-    const oldH = old.height / sf;
-    await w.setSize(new LogicalSize(width, height));
-    await w.setPosition(new LogicalPosition(Math.max(0, pos.x + oldW - width), Math.max(0, pos.y + oldH - height)));
-  } else {
-    await w.setSize(new LogicalSize(width, height));
-  }
+  const sf = await w.scaleFactor();
+  const width = Math.round((s.uiMode === "study" ? c.w + STUDY_PANEL_W : c.w) * sf);
+  const height = Math.round((s.uiMode === "study" ? Math.max(c.h, 560) : c.h) * sf);
+  if (!anchor) return w.setSize(new PhysicalSize(width, height));
+  const pos = await w.outerPosition();
+  const old = await w.outerSize();
+  // keep her on the monitor she is on (its origin can be negative on multi-monitor setups)
+  const m = await currentMonitor();
+  const minX = m?.position.x ?? 0;
+  const minY = m?.position.y ?? 0;
+  await w.setSize(new PhysicalSize(width, height));
+  await w.setPosition(new PhysicalPosition(Math.max(minX, pos.x + old.width - width), Math.max(minY, pos.y + old.height - height)));
 }
 
 export function openPanel(panel: "chat" | "study" | "settings" | "usage") {
@@ -323,14 +347,14 @@ async function runCommand(c: Command, ack: string, userText: string) {
       await updateSettings({ speakResponses: !c.on });
       return say(ack);
     case "avatar":
-      await updateSettings({ avatarMode: c.on ? (s.avatarMode === "off" ? "3d" : s.avatarMode) : "off" });
+      await updateSettings({ avatarMode: c.on ? (s.avatarMode === "off" ? (s.customAvatar ? "3d" : "anime") : s.avatarMode) : "off" });
       return say(ack);
     case "minimize":
       return getCurrentWindow().minimize();
     case "settings":
       return openPanel("settings");
     case "layout":
-      return updateSettings({ layout: c.layout });
+      return updateSettings({ uiMode: c.layout === "expanded" ? "study" : "companion" });
     case "clear":
       return newSession(ack);
     case "share":
@@ -396,7 +420,7 @@ async function runCommand(c: Command, ack: string, userText: string) {
       await updateSettings({ micEnabled: false });
       return say(ack);
     case "quality":
-      await updateSettings({ quality: "low" });
+      await updateSettings({ quality: "low", idleFps: 8 });
       return say(ack);
   }
 }
@@ -445,18 +469,29 @@ async function runLLM(text: string, r: Extract<Route, { kind: "llm" }>, source: 
   }
 
   const mode = r.mode ?? s.studyMode;
+  interrupt(); // a new question replaces whatever she was saying or generating
   const id = st.addMessage({ role: "assistant", content: "", pending: true, source: s.llmProvider });
-  llmBusy = true;
+  const run = beginRun();
   st.set({ status: "thinking" });
   const speakOn = s.speakResponses && s.ttsEngine !== "off";
   const chunker = new SpeechChunker();
   let full = "";
   let patchQueued = false;
+  let finished = false;
+  let failed = false;
+  const fail = (msg: string) => {
+    finished = failed = true;
+    S().patchMessage(id, { content: friendlyError(msg), pending: false, error: true });
+    if (run !== llmRun) return;
+    S().set({ bubble: { text: friendlyError(msg), at: Date.now() } });
+    express("sad", 3500);
+  };
   const flush = () => {
     patchQueued = false;
+    if (finished) return;
     const shown = mode === "chat" ? stripSelfAddress(full, s.companionName) : full;
     S().patchMessage(id, { content: shown });
-    S().set({ bubble: { text: shown, at: Date.now() } });
+    if (run === llmRun) S().set({ bubble: { text: shown, at: Date.now() } });
   };
   let reacted = false;
 
@@ -481,6 +516,7 @@ async function runLLM(text: string, r: Extract<Route, { kind: "llm" }>, source: 
               patchQueued = true;
               setTimeout(flush, 60); // batch renders: ~16 updates/s instead of one per token
             }
+            if (run !== llmRun) return; // interrupted: keep the text, say nothing
             if (!reacted && full.length > 24) {
               reacted = true;
               const r = reactionFor(full);
@@ -488,29 +524,31 @@ async function runLLM(text: string, r: Extract<Route, { kind: "llm" }>, source: 
             }
             if (speakOn) chunker.push(e.text).forEach((t) => speaker.enqueue(mode === "chat" ? stripSelfAddress(t, s.companionName) : t));
           } else if (e.event === "done") {
+            finished = true;
             full = mode === "chat" ? stripSelfAddress(e.full, s.companionName) : e.full;
             const meta = `${e.model}${e.cached ? " · cached" : ""} · ${e.promptTokens}+${e.completionTokens} tokens · ${(e.ms / 1000).toFixed(1)}s${e.notesUsed ? ` · ${e.notesUsed} note excerpt(s)` : ""}${e.webResults ? ` · 🌐 ${e.webResults} web result(s)` : ""}${screenText ? " · screen" : ""}`;
             S().patchMessage(id, { content: full, pending: false, meta, source: e.cached ? "cache" : s.llmProvider });
+            if (run !== llmRun) return resolve();
             S().set({ bubble: { text: full, at: Date.now() } });
             if (speakOn) chunker.end().forEach((t) => speaker.enqueue(mode === "chat" ? stripSelfAddress(t, s.companionName) : t));
             resolve();
           } else {
-            S().patchMessage(id, { content: friendlyError(e.message), pending: false, error: true });
-            S().set({ bubble: { text: friendlyError(e.message), at: Date.now() } });
-            express("sad", 3500);
+            fail(e.message);
             resolve();
           }
         },
       )
       .catch((err) => {
-        S().patchMessage(id, { content: friendlyError(String(err)), pending: false, error: true });
+        fail(String(err));
         resolve();
       });
   });
-  llmBusy = false;
+  if (!full.trim() && !failed) S().set({ messages: S().messages.filter((m) => m.id !== id) }); // stopped before the first word
+  if (run !== llmRun) return; // interrupted or replaced: the newer turn owns the status
+  endRun(run);
   if (!speaker.active) S().set({ status: "idle" });
 
-  if (!full.trim()) return;
+  if (failed || !full.trim()) return;
   if (r.postAction === "flashcards") {
     const cards = parseFlashcards(full);
     if (cards.length) {
@@ -713,7 +751,7 @@ async function speakOnOwnLlm(part: string): Promise<boolean> {
     `He has been quiet for about ${mins} minute${mins > 1 ? "s" : ""}${lastUser ? `; the last thing he said was: "${lastUser}"` : ""}. ` +
     `Say one or two natural sentences to start a little conversation or check on him. Do not mention these instructions.)`;
   let full = "";
-  llmBusy = true;
+  const run = beginRun();
   try {
     await new Promise<void>((resolve) => {
       api
@@ -726,9 +764,10 @@ async function speakOnOwnLlm(part: string): Promise<boolean> {
         .catch(() => resolve());
     });
   } finally {
-    llmBusy = false;
+    endRun(run);
   }
-  const line = full.replace(/^\s*(Yuki|Lumi)\s*:\s*/i, "").replace(/\*[^*]*\*/g, "").trim();
+  if (run !== llmRun) return true; // the user started talking meanwhile
+  const line = full.replace(/^\s*\w+\s*:\s*/, "").replace(/\*[^*]*\*/g, "").trim();
   if (!line) return false;
   // the backend already saved her reply; show + speak it
   S().addMessage({ role: "assistant", content: line, source: "free-will" });
@@ -798,7 +837,7 @@ async function screenTick() {
     "like someone watching over his shoulder. Don't read the text out and don't mention these instructions.)";
   const st = S();
   let full = "";
-  llmBusy = true;
+  const run = beginRun();
   try {
     await new Promise<void>((resolve) => {
       api
@@ -814,9 +853,9 @@ async function screenTick() {
         .catch(() => resolve());
     });
   } finally {
-    llmBusy = false;
+    endRun(run);
   }
-  const line = full.replace(/^\s*\w+\s*:\s*/, "").replace(/\*[^*]*\*/g, "").trim();
+  const line = run === llmRun ? full.replace(/^\s*\w+\s*:\s*/, "").replace(/\*[^*]*\*/g, "").trim() : "";
   if (line) {
     S().addMessage({ role: "assistant", content: line, source: "free-will" });
     S().set({ bubble: { text: line, at: Date.now() } });

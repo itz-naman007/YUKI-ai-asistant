@@ -54,11 +54,11 @@ function AnimeAvatar() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rig = useRef<AnimeRig | null>(null);
   const status = useStore((s) => s.status);
-  const character = useStore((s) => s.settings?.character ?? "lumi");
+  const character = useStore((s) => s.settings?.character ?? "yuki");
   const quality = useStore((s) => s.settings?.quality ?? "high");
   const idleFps = useStore((s) => s.settings?.idleFps ?? 12);
   const expression = useExpression();
-  const palette = CHARACTERS[character] ?? CHARACTERS.lumi;
+  const palette = CHARACTERS[character] ?? CHARACTERS.yuki;
 
   const qualityRef = useRef(quality);
   qualityRef.current = quality;
@@ -139,7 +139,11 @@ function Avatar3D() {
       e.idleFps = useStore.getState().settings?.idleFps ?? 12;
       (window as unknown as { __engine?: AvatarEngine }).__engine = e;
       const buf = custom ? await api.readAvatarFile(custom).catch(() => undefined) : undefined;
-      await e.load(buf);
+      await e.load(buf).catch((err) => {
+        useStore.getState().showToast(`Couldn't load that 3D model: ${err}`);
+        return disposed ? undefined : e.load(); // fall back to the built-in avatar
+      });
+      if (!disposed) e.setState(rigState(useStore.getState().status) as AvatarState);
     })();
     return () => {
       disposed = true;

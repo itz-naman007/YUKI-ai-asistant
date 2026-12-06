@@ -95,7 +95,7 @@ function EngineInstaller() {
   const sttOk = engines.whisperBin && engines.whisperModel;
   const ttsOk = engines.piperBin && engines.piperVoice;
   const sttParts = [!engines.whisperBin && "whisper-bin", !engines.whisperModel && `whisper-model:${s.sttModel}`].filter(Boolean) as string[];
-  const ttsParts = [!engines.piperBin && "piper-bin", !engines.piperVoice && `piper-voice:${s.piperVoice}`].filter(Boolean) as string[];
+  const ttsParts = s.piperVoice.startsWith("kokoro") ? ["kokoro"] : [!engines.piperBin && "piper-bin", !engines.piperVoice && `piper-voice:${s.piperVoice}`].filter(Boolean) as string[];
   const Status = ({ ok }: { ok: boolean }) => (
     <span className={`rounded-full px-2 py-0.5 text-[11px] ${ok ? "bg-teal/15 text-teal" : "bg-amber/15 text-amber"}`}>{ok ? "Installed" : "Not installed"}</span>
   );
@@ -207,7 +207,7 @@ function VoicePicker({ k, label, voices, hint }: { k: "piperVoice" | "piperVoice
   }, []);
   const ok = installed.includes(v.split("#")[0]);
   return (
-    <Row label={label} hint={ok ? hint : `Not downloaded yet (~63 MB). ${hint ?? ""}`}>
+    <Row label={label} hint={ok ? hint : `Not downloaded yet (${v.startsWith("kokoro") ? "~360 MB" : "~63 MB"}). ${hint ?? ""}`}>
       <select className="w-56" value={v} onChange={(e) => set(e.target.value)}>
         {voices.map(([id, name]) => (
           <option key={id} value={id}>
@@ -223,13 +223,16 @@ function VoicePicker({ k, label, voices, hint }: { k: "piperVoice" | "piperVoice
           onClick={async () => {
             setBusy("…");
             try {
-              await api.enginesInstall(v.startsWith("kokoro") ? "kokoro" : `piper-voice:${v}`, (e) => e.event === "progress" && setBusy(`${Math.round((e.received / (e.total || 1)) * 100)}%`));
+              const piperMissing = !v.startsWith("kokoro") && !useStore.getState().engines?.piperBin;
+              for (const c of v.startsWith("kokoro") ? ["kokoro"] : [...(piperMissing || k === "piperVoiceHi" && !installed.some((x) => x !== "kokoro") ? ["piper-bin"] : []), `piper-voice:${v}`])
+                await api.enginesInstall(c, (e) => e.event === "progress" && setBusy(`${Math.round((e.received / (e.total || 1)) * 100)}%`));
             } catch (err) {
               useStore.getState().showToast(`Download failed: ${err}`);
             }
             setBusy("");
             speaker.resetFallback();
             void load();
+            void refreshEngines();
           }}
         >
           <Icon name="download" size={14} /> {busy || "Get"}
@@ -266,7 +269,7 @@ export function SettingsPanel() {
   return (
     <div className="scroll h-full px-4 py-3">
       <Section title="AI model">
-        <Row label="Provider" hint="Local Ollama keeps everything on this PC. Lumi still works with “Off” for commands, maths, notes and OCR.">
+        <Row label="Provider" hint="Local Ollama keeps everything on this PC. Yuki still works with “Off” for commands, maths, notes and OCR.">
           <Select
             k="llmProvider"
             options={[
@@ -363,7 +366,7 @@ export function SettingsPanel() {
             ]}
           />
         </Row>
-        <Row label="Size" hint="Tip: Ctrl + scroll over Lumi also resizes her.">
+        <Row label="Size" hint="Tip: Ctrl + scroll over Yuki also resizes her.">
           <Num k="avatarScale" min={0.6} max={1.6} step={0.05} />
         </Row>
         <Row label="Always on top">
@@ -485,7 +488,7 @@ export function SettingsPanel() {
         <Row label="Hands-free listening" hint="Mic stays on and detects when you speak. Talk over her to interrupt.">
           <Toggle k="handsFree" />
         </Row>
-        <Row label="Hands-free: answer only when called “Lumi”" hint="Stops videos and people nearby from triggering her. Follow-ups within 20 s of her reply don't need the name.">
+        <Row label="Hands-free: answer only when called by name" hint="Stops videos and people nearby from triggering her. Follow-ups within 20 s of her reply don't need the name.">
           <Toggle k="wakeWord" />
         </Row>
         <Row label="Voice detection sensitivity">
@@ -494,7 +497,7 @@ export function SettingsPanel() {
       </Section>
 
       <Section title="Appearance">
-        <Row label="Mode" hint="Companion: just Lumi on your desktop. Study: adds the conversation panel. Double-click her to switch.">
+        <Row label="Mode" hint="Companion: just Yuki on your desktop. Study: adds the conversation panel. Double-click her to switch.">
           <Select
             k="uiMode"
             options={[
@@ -516,7 +519,7 @@ export function SettingsPanel() {
           <Select
             k="hideToTray"
             options={[
-              ["false", "Exits Lumi"],
+              ["false", "Exits Yuki"],
               ["true", "Hides to tray"],
             ] as [string, string][]}
             bool

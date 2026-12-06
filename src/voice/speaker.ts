@@ -85,7 +85,7 @@ export class Speaker {
       while (this.queue.length && gen === this.gen) {
         const item = await this.queue.shift()!;
         if (gen !== this.gen) break;
-        if (item instanceof AudioBuffer) await this.playBuffer(item);
+        if (item instanceof AudioBuffer) await this.playBuffer(item, gen);
         else if (typeof item === "string") await this.speakSystem(item);
       }
     } finally {
@@ -100,19 +100,22 @@ export class Speaker {
     }
   }
 
-  private async playBuffer(buf: AudioBuffer) {
+  private async playBuffer(buf: AudioBuffer, gen: number) {
     const ctx = this.audio();
     if (ctx.state === "suspended") await ctx.resume();
+    if (gen !== this.gen) return; // stopped while the audio device was waking up
     await new Promise<void>((resolve) => {
       const src = ctx.createBufferSource();
       src.buffer = buf;
       src.playbackRate.value = Math.pow(2, this.pitch / 12);
       src.connect(this.analyser!);
-      src.onended = () => resolve();
+      src.onended = () => {
+        if (this.current === src) this.current = null; // never clear a newer sentence
+        resolve();
+      };
       this.current = src;
       src.start();
     });
-    this.current = null;
   }
 
   private speakSystem(text: string) {
@@ -174,6 +177,6 @@ export class Speaker {
 export const speaker = new Speaker();
 
 export const VOICE_SAMPLES: Record<string, string> = {
-  en: "Hi! I'm Lumi, your study buddy. Shall we start with something fun, like recursion?",
-  hi: "नमस्ते! मैं लूमी हूँ। चलो आज साथ में पढ़ाई करते हैं।",
+  en: "Hi! I'm Yuki, your study buddy. Shall we start with something fun, like recursion?",
+  hi: "नमस्ते! मैं यूकी हूँ। चलो आज साथ में पढ़ाई करते हैं।",
 };

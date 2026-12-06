@@ -35,7 +35,7 @@ function Eye({ side }: { side: "L" | "R" }) {
 export function AnimeSvg({ palette }: { palette: Palette }) {
   const vars = Object.fromEntries(Object.entries(palette).map(([k, val]) => [`--c-${k}`, val])) as React.CSSProperties;
   return (
-    <svg viewBox="0 0 400 520" className="block h-full w-full overflow-visible" style={vars} aria-label="Lumi, your study companion">
+    <svg viewBox="0 0 400 520" className="block h-full w-full overflow-visible" style={vars} aria-label="Yuki, your study companion">
       <defs>
         <linearGradient id="irisGrad" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0" stopColor={v("irisTop")} />

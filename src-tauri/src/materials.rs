@@ -12,8 +12,14 @@ const TEXT_EXT: &[&str] = &[
 pub fn read_file(path: &Path) -> Result<String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     if ext == "pdf" {
+        if std::fs::metadata(path)?.len() > 50 * 1024 * 1024 {
+            return Err(anyhow!("PDF too large (>50 MB)"));
+        }
         let bytes = std::fs::read(path)?;
-        return pdf_extract::extract_text_from_mem(&bytes).map_err(|e| anyhow!("PDF read failed: {e}"));
+        // pdf-extract can panic on malformed files
+        return std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(&bytes))
+            .map_err(|_| anyhow!("this PDF is damaged or uses an unsupported format"))?
+            .map_err(|e| anyhow!("PDF read failed: {e}"));
     }
     if TEXT_EXT.contains(&ext.as_str()) {
         let meta = std::fs::metadata(path)?;
@@ -58,22 +64,29 @@ pub fn chunk(text: &str, target: usize) -> Vec<String> {
     out
 }
 
-pub fn import(c: &mut Connection, path: &Path) -> Result<(i64, usize)> {
-    let text = read_file(path)?;
-    let chunks = chunk(&text, 900);
+/// Slow part (file + PDF parsing); run it without holding the database lock.
+pub fn load_chunks(path: &Path) -> Result<Vec<String>> {
+    Ok(chunk(&read_file(path)?.replace("\r\n", "\n"), 900))
+}
+
+pub fn import(c: &mut Connection, path: &Path, chunks: &[String]) -> Result<(i64, usize)> {
     if chunks.is_empty() {
         return Err(anyhow!("no text found in file"));
     }
     let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     let tx = c.transaction()?;
+    // importing the same file again replaces it instead of duplicating every excerpt
+    let full = path.display().to_string();
+    tx.execute("DELETE FROM chunks WHERE material_id IN (SELECT id FROM materials WHERE path=?1)", [&full])?;
+    tx.execute("DELETE FROM materials WHERE path=?1", [&full])?;
     tx.execute(
         "INSERT INTO materials(name,path,chunks,added_at) VALUES(?1,?2,?3,?4)",
-        params![name, path.display().to_string(), chunks.len() as i64, crate::db::now()],
+        params![name, full, chunks.len() as i64, crate::db::now()],
     )?;
     let id = tx.last_insert_rowid();
     {
         let mut st = tx.prepare("INSERT INTO chunks(content, material_id) VALUES(?1, ?2)")?;
-        for ch in &chunks {
+        for ch in chunks {
             st.execute(params![ch, id])?;
         }
     }
@@ -147,12 +160,15 @@ mod tests {
     use super::*;
     #[test]
     fn import_and_search() {
-        let dir = std::env::temp_dir().join(format!("lumi-mat-{}", crate::db::now()));
+        let dir = std::env::temp_dir().join(format!("yuki-mat-{}", crate::db::now()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut c = crate::db::open(&dir.join("t.db")).unwrap();
         let f = dir.join("bio.md");
         std::fs::write(&f, "# Cells\n\nMitochondria are the powerhouse of the cell.\n\nRibosomes build proteins.").unwrap();
-        let (_, n) = import(&mut c, &f).unwrap();
+        let chunks = load_chunks(&f).unwrap();
+        import(&mut c, &f, &chunks).unwrap();
+        let (_, n) = import(&mut c, &f, &chunks).unwrap();
+        assert_eq!(list(&c).unwrap().len(), 1, "re-import must not duplicate");
         assert!(n >= 1);
         let hits = search(&c, "what do mitochondria do?", 3).unwrap();
         assert!(!hits.is_empty());
@@ -164,5 +180,20 @@ mod tests {
         let t = "a".repeat(500) + "\n\n" + &"b".repeat(500) + "\n\n" + &"c".repeat(100);
         let c = chunk(&t, 900);
         assert_eq!(c.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod file_tests {
+    #[test]
+    fn broken_pdf_is_an_error_not_a_crash_and_crlf_paragraphs_split() {
+        let dir = std::env::temp_dir();
+        let pdf = dir.join(format!("yuki-bad-{}.pdf", std::process::id()));
+        std::fs::write(&pdf, b"%PDF-1.4 garbage").unwrap();
+        assert!(super::load_chunks(&pdf).is_err());
+        let txt = dir.join(format!("yuki-crlf-{}.txt", std::process::id()));
+        std::fs::write(&txt, "a".repeat(600) + "\r\n\r\n" + &"b".repeat(600)).unwrap();
+        assert_eq!(super::load_chunks(&txt).unwrap().len(), 2);
+        let _ = (std::fs::remove_file(pdf), std::fs::remove_file(txt));
     }
 }

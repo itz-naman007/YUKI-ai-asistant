@@ -69,11 +69,15 @@ export const HELP_TEXT = `Here's what I can do:
 • **Modes**: "study mode" (tutor) or "chat mode" (just talk). Study tools work in both: "make flashcards about photosynthesis", "review my flashcards", "search my notes for recursion".
 • **Quick stuff** (no AI needed): maths like "what is 17% of 240", time and date, mute, stop, hide avatar, clear chat.`;
 
-function norm(t: string) {
+function norm(t: string, name = "") {
+  // "Yuki, mute" / "hey <her name> ..." -> "mute"
+  const own = name.trim().toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const called = `(?:yuki${own ? `|${own}` : ""})`;
   return t
     .toLowerCase()
-    .replace(/^(hey |ok |okay )?lumi[,!.]?\s*/, "")
+    .replace(new RegExp(`^(hey |hi |ok |okay )?${called}([,!.?]+\\s*|\\s+(?=\\S))`), (_m, hi?: string) => (hi === "hi " ? "hi " : ""))
     .replace(/[.!?]+$/g, "")
+    .replace(new RegExp(`^(hi|hello|hey|good \\w+|thanks|thank you),? ${called}$`), "$1")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -86,7 +90,7 @@ const WEB_REF =
 const VISUAL_REF = /\b(diagram|picture|image|chart|graph|figure|drawing|photo|illustration|layout|look like|looks like|colou?r)\b/;
 
 export function route(raw: string, ctx: RouteContext): Route {
-  const t = norm(raw);
+  const t = norm(raw, ctx.name);
   const cmd = (command: Command, ack: string): Route => ({ kind: "command", command, ack });
 
   if (!t) return { kind: "local", reply: "I didn't catch that." };
@@ -147,7 +151,7 @@ export function route(raw: string, ctx: RouteContext): Route {
   }
 
   // ---------- Layer 2: local answers ----------
-  if (/^(hi|hello|hey|hiya|yo|good (morning|afternoon|evening)|hey there|hello there)( lumi)?$/.test(t))
+  if (/^(hi|hello|hey|hiya|yo|good (morning|afternoon|evening)|hey there|hello there)$/.test(t))
     return {
       kind: "local",
       reply:
@@ -155,7 +159,7 @@ export function route(raw: string, ctx: RouteContext): Route {
           ? pick(["Hiii! How's your day going?", "Hey you~ What's up?", "Hello! I was getting bored, talk to me!"])
           : pick(["Hi! What are we studying today?", "Hello! Ready when you are.", "Hey! Ask me anything, or share your screen and I'll take a look."]),
     };
-  if (/^(thanks|thank you|thank you so much|thx|cheers|great|awesome|perfect|got it|ok(ay)?|cool)( lumi)?$/.test(t))
+  if (/^(thanks|thank you|thank you so much|thx|cheers|great|awesome|perfect|got it|ok(ay)?|cool)$/.test(t))
     return { kind: "local", reply: pick(["You're welcome!", "Anytime. What's next?", "Glad that helped!"]) };
   if (/^(help|what can you do|how do (i|you) use (you|this)|commands|what are your commands)$/.test(t)) return { kind: "local", reply: HELP_TEXT };
   const now = ctx.now ?? new Date();
@@ -164,7 +168,7 @@ export function route(raw: string, ctx: RouteContext): Route {
   if (/^what('?s| is) (the |today'?s )?date|^what day is (it|today)|^today'?s date$/.test(t))
     return { kind: "local", reply: `Today is ${now.toLocaleDateString([], { weekday: "long", year: "numeric", month: "long", day: "numeric" })}.` };
   if (/^(who are you|what('?s| is) your name|what are you|tell me your name)$/.test(t)) {
-    const n = ctx.name || "Lumi";
+    const n = ctx.name || "Yuki";
     return {
       kind: "local",
       reply:

@@ -81,7 +81,7 @@ pub fn jpeg_b64(img: &RgbaImage, max_side: u32, quality: u8) -> Result<String> {
     let (w, h) = img.dimensions();
     let scale = (max_side as f32 / w.max(h) as f32).min(1.0);
     let rgb = image::DynamicImage::ImageRgba8(if scale < 1.0 {
-        image::imageops::resize(img, (w as f32 * scale) as u32, (h as f32 * scale) as u32, image::imageops::FilterType::Triangle)
+        image::imageops::resize(img, ((w as f32 * scale) as u32).max(1), ((h as f32 * scale) as u32).max(1), image::imageops::FilterType::Triangle)
     } else {
         img.clone()
     })

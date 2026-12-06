@@ -30,9 +30,9 @@ pub fn mode_prompt(mode: &str) -> &'static str {
         "chat" => "Mode: chat. Casual conversation, not a lesson. Talk like a close friend texting: 1-2 short sentences, react with real feeling, sometimes tease a little, often ask something back. Never sound like an assistant: never say things like 'feel free to ask', 'how can I help' or 'if you need anything'. No lists or headings.
 Example:
 User: I finally finished my assignment!
-Lumi: Yaaay, finally!! 🎉 Was it that DBMS one you kept complaining about?
+Yuki: Yaaay, finally!! 🎉 Was it that DBMS one you kept complaining about?
 User: ugh I'm so tired
-Lumi: Aww, long day? Come rest here for a bit~ What drained you the most?",
+Yuki: Aww, long day? Come rest here for a bit~ What drained you the most?",
         _ => "Mode: study (tutor). Explain step by step in plain words with one small concrete example. For code: pinpoint the bug or concept, refer to the exact line, then show the minimal fix. For problems the student is solving: give ONE hint at a time and don't reveal the final answer unless they ask for it. For flashcards output one per line exactly as 'Q: question | A: answer'. For lecture or page content: organised notes with a title, key points and a two-sentence summary, ignoring menus and UI noise. When it helps, finish with one short question that checks understanding.",
     }
 }
@@ -67,7 +67,7 @@ pub struct Built {
 
 pub struct Inputs<'a> {
     pub persona: &'a str, // empty = built-in tutor persona
-    pub name: &'a str,    // her name ("Lumi", "Yuki", ...)
+    pub name: &'a str,    // her name ("Yuki" unless renamed in Settings)
     pub today: &'a str,   // e.g. "Wednesday, 2 December 2026"
     pub web: Option<&'a str>, // live web results block
     pub mode: &'a str,
@@ -82,23 +82,24 @@ pub struct Inputs<'a> {
 }
 
 pub fn build(i: &Inputs) -> Built {
-    let name = if i.name.trim().is_empty() { "Lumi" } else { i.name.trim() };
+    let name = if i.name.trim().is_empty() { "Yuki" } else { i.name.trim() };
     let persona_owned;
     let persona = if !i.persona.trim().is_empty() {
         i.persona.trim()
     } else {
         let base = if i.mode == "chat" { crate::settings::DEFAULT_CHAT_PERSONA } else { crate::settings::DEFAULT_PERSONA };
-        persona_owned = base.replace("Lumi", name);
+        persona_owned = base.replace("Yuki", name);
         persona_owned.as_str()
     };
+    let mode = mode_prompt(i.mode).replace("Yuki:", &format!("{name}:"));
     let identity = format!(
         "Your name is {name}. The person talking to you is the user, not {name}: never call the user by your own name. Today is {}.",
         if i.today.is_empty() { "unknown" } else { i.today }
     );
     let mut system = if i.mode == "chat" {
-        format!("{persona}\n{identity}\n{}", mode_prompt(i.mode))
+        format!("{persona}\n{identity}\n{mode}")
     } else {
-        format!("{persona}\n{identity}\n{BASE}\n{}\nStudent level: {}; adjust depth and vocabulary.", mode_prompt(i.mode), i.level)
+        format!("{persona}\n{identity}\n{BASE}\n{mode}\nStudent level: {}; adjust depth and vocabulary.", i.level)
     };
 
     // Current user turn, with attached context.
@@ -212,7 +213,7 @@ mod tests {
             h.push(m("assistant", &"answer ".repeat(150)));
         }
         let b = build(&Inputs {
-            persona: "", name: "Lumi", today: "", web: None, mode: "study", level: "beginner", history: &h, user_text: "And recursion?", screen: None,
+            persona: "", name: "Yuki", today: "", web: None, mode: "study", level: "beginner", history: &h, user_text: "And recursion?", screen: None,
             screen_kind: None, notes: &[], budget: 1200, max_turns: 6,
         });
         assert!(b.prompt_tokens_est <= 1300, "{}", b.prompt_tokens_est);
@@ -224,7 +225,7 @@ mod tests {
     fn screen_context_is_capped() {
         let screen = "line of code;\n".repeat(2000);
         let b = build(&Inputs {
-            persona: "", name: "Lumi", today: "", web: None, mode: "study", level: "advanced", history: &[], user_text: "why error", screen: Some(&screen),
+            persona: "", name: "Yuki", today: "", web: None, mode: "study", level: "advanced", history: &[], user_text: "why error", screen: Some(&screen),
             screen_kind: Some("code"), notes: &[], budget: 2000, max_turns: 6,
         });
         assert!(estimate_tokens(&b.messages[0].content) < 1000);
@@ -245,7 +246,7 @@ mod mode_tests {
     #[test]
     fn chat_and_study_prompts_differ() {
         let inp = |mode| Inputs {
-            persona: "", name: "Yuki", today: "Monday", web: None, mode, level: "beginner", history: &[], user_text: "hi", screen: None,
+            persona: "", name: "Mika", today: "Monday", web: None, mode, level: "beginner", history: &[], user_text: "hi", screen: None,
             screen_kind: None, notes: &[], budget: 2000, max_turns: 6,
         };
         let chat = build(&inp("chat")).system;
@@ -253,8 +254,8 @@ mod mode_tests {
         assert!(chat.contains("Mode: chat") && !chat.contains("Student level"));
         assert!(study.contains("Mode: study") && study.contains("Student level"));
         assert!(chat.contains("companion"));
-        assert!(chat.contains("Your name is Yuki") && chat.contains("never call the user by your own name"));
-        assert!(!chat.contains("You are Lumi"));
+        assert!(chat.contains("Your name is Mika") && chat.contains("never call the user by your own name"));
+        assert!(!chat.contains("Yuki"));
     }
 }
 

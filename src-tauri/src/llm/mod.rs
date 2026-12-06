@@ -51,6 +51,12 @@ impl LineBuf {
     }
 }
 
+async fn until(cancelled: &impl Fn() -> bool) {
+    while !cancelled() {
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    }
+}
+
 pub async fn stream(
     http: &reqwest::Client,
     req: LlmRequest,
@@ -131,7 +137,8 @@ pub async fn stream(
                 "https://api.anthropic.com/v1/messages".to_string(),
                 json!({
                     "model": req.model, "system": req.system, "messages": msgs, "stream": true,
-                    "max_tokens": req.max_tokens, "temperature": req.temperature
+                    // no temperature: current Claude models reject sampling parameters
+                    "max_tokens": req.max_tokens
                 }),
                 vec![("x-api-key", key), ("anthropic-version", "2023-06-01".to_string())],
             )
@@ -143,7 +150,12 @@ pub async fn stream(
     for (k, v) in headers {
         rb = rb.header(k, v);
     }
-    let resp = rb.send().await.map_err(|e| {
+    // "Stop" must work at any moment, including while the model is still loading (no bytes yet).
+    let sent = tokio::select! {
+        r = rb.send() => r,
+        _ = until(&cancelled) => return Ok(Usage::default()),
+    };
+    let resp = sent.map_err(|e| {
         if e.is_connect() && req.provider == "ollama" {
             anyhow!("Cannot reach Ollama at {}. Is it running?", req.base_url)
         } else {
@@ -167,9 +179,19 @@ pub async fn stream(
     let mut usage = Usage::default();
     let mut lb = LineBuf { buf: Vec::new() };
     let mut body = resp.bytes_stream();
-    while let Some(chunk) = body.next().await {
+    let mut ended = false;
+    while !ended {
+        let chunk = tokio::select! {
+            c = body.next() => c,
+            _ = until(&cancelled) => break, // dropping the stream closes the connection; Ollama stops generating
+        };
+        // a final line without a newline still counts
+        let chunk = chunk.unwrap_or_else(|| {
+            ended = true;
+            Ok(b"\n".to_vec().into())
+        });
         if cancelled() {
-            break; // dropping the stream closes the connection; Ollama stops generating
+            break;
         }
         for line in lb.push(&chunk?) {
             match req.provider.as_str() {

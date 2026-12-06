@@ -46,7 +46,6 @@ interface Store {
   confirm: ConfirmRequest | null;
   toast: string | null;
   engines: EnginesStatus | null;
-  interim: string;
   cardsOpen: boolean;
   pttKey: string;
   hover: boolean;
@@ -79,7 +78,6 @@ export const useStore = create<Store>((set, get) => ({
   confirm: null,
   toast: null,
   engines: null,
-  interim: "",
   cardsOpen: false,
   pttKey: "",
   hover: false,

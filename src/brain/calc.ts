@@ -163,7 +163,7 @@ class Parser {
 export function tryCalculate(input: string): { expr: string; value: number } | null {
   let s = input
     .toLowerCase()
-    .replace(/^(hey lumi,?\s*)?(what('s| is)|calculate|compute|evaluate|how much is|solve)\s+/, "")
+    .replace(/^(what('s| is)|calculate|compute|evaluate|how much is|solve)\s+/, "")
     .replace(/[?=]+\s*$/, "")
     .trim();
   for (const [re, rep] of WORDS) s = s.replace(re, rep);

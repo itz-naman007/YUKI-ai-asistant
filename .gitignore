@@ -1,8 +1,21 @@
-node_modules
-dist
-src-tauri/target
-src-tauri/gen
-.env
-*.log
-*.tsbuildinfo
+# dependencies and build output
+node_modules/
+dist/
 release/
+src-tauri/target/
+src-tauri/gen/
+*.tsbuildinfo
+*.log
+
+# secrets and local data
+.env
+.env.*
+*.db
+*.db-*
+
+# editors / OS
+.vscode/
+.idea/
+.claude/
+Thumbs.db
+.DS_Store

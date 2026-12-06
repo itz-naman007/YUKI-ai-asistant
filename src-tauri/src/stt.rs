@@ -22,7 +22,10 @@ pub async fn transcribe(data: &Path, model: &str, threads: u32, lang: &str, wav:
     if wav.len() < 44 + 16000 / 2 {
         return Ok(Transcript { text: String::new(), ms: 0 }); // < ~0.25 s of audio
     }
-    let tmp = std::env::temp_dir().join(format!("lumi-stt-{}.wav", std::process::id()));
+    // unique per call: two utterances can be transcribed at the same time
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = std::env::temp_dir().join(format!("yuki-stt-{}-{n}.wav", std::process::id()));
     tokio::fs::write(&tmp, wav).await?;
     let t0 = Instant::now();
     let out = tokio::process::Command::new(&cli)
@@ -37,8 +40,9 @@ pub async fn transcribe(data: &Path, model: &str, threads: u32, lang: &str, wav:
         .creation_flags(CREATE_NO_WINDOW)
         .kill_on_drop(true)
         .output()
-        .await?;
-    let _ = tokio::fs::remove_file(&tmp).await;
+        .await;
+    let _ = tokio::fs::remove_file(&tmp).await; // also on failure: never leave recordings behind
+    let out = out?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(anyhow!("whisper failed: {}", err.lines().last().unwrap_or("unknown error")));

@@ -23,7 +23,8 @@ pub async fn search(http: &reqwest::Client, provider: &str, key: &str, query: &s
             let v: Value = http
                 .post("https://api.tavily.com/search")
                 .timeout(Duration::from_secs(12))
-                .json(&json!({ "api_key": key, "query": q, "max_results": 5, "search_depth": "basic", "include_answer": true }))
+                .bearer_auth(key)
+                .json(&json!({ "query": q, "max_results": 5, "search_depth": "basic", "include_answer": true }))
                 .send()
                 .await?
                 .error_for_status()?

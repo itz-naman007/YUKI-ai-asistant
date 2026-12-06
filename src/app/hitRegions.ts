@@ -1,6 +1,6 @@
 // Tells the native side which parts of the transparent window should catch the mouse:
 // the character's silhouette (head, hair, body boxes) plus any visible panel marked data-hit.
-// Everything else passes clicks through to the apps behind Lumi.
+// Everything else passes clicks through to the apps behind Yuki.
 import { useEffect } from "react";
 import { api } from "../lib/ipc";
 import { useStore } from "./store";

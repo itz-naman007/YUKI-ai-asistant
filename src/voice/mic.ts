@@ -34,11 +34,25 @@ export class VoiceInput {
     return !!this.stream;
   }
 
-  private async open() {
-    if (this.stream) return;
+  private opening: Promise<void> | null = null;
+  /** Safe to call twice at once (hands-free + push-to-talk); a failed start leaves nothing half-open. */
+  private open() {
+    if (this.node) return Promise.resolve();
+    this.opening ??= this.start()
+      .catch(async (e) => {
+        await this.close();
+        throw e;
+      })
+      .finally(() => (this.opening = null));
+    return this.opening;
+  }
+
+  private async start() {
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
+    // microphone unplugged or revoked by Windows
+    this.stream.getTracks().forEach((t) => (t.onended = () => void this.close().then(() => this.cb.onIdle?.())));
     this.ctx = new AudioContext({ sampleRate: RATE, latencyHint: "interactive" });
     await this.ctx.audioWorklet.addModule("/vad-worklet.js");
     const src = this.ctx.createMediaStreamSource(this.stream);
@@ -69,6 +83,7 @@ export class VoiceInput {
     await this.open();
     this.mode = "ptt";
     this.frames = [...this.preroll];
+    this.voiced = 0;
     this.speaking = true;
     this.cb.onSpeechStart?.();
   }
@@ -173,8 +188,9 @@ export class VoiceInput {
     this.above = 0;
     this.below = 0;
     const n = frames.reduce((a, f) => a + f.length, 0);
-    if (n < RATE * 0.35) return; // too short to be speech
-    if (!ptt && voiced < 5) return; // hands-free: under ~0.5 s of real voice is usually a cough, click or TV
+    // Nothing to transcribe: report idle, or the status would stay on "Listening…" forever.
+    if (n < RATE * 0.35) return this.cb.onIdle?.(); // too short to be speech
+    if (!ptt && voiced < 5) return this.cb.onIdle?.(); // hands-free: under ~0.5 s of real voice is usually a cough, click or TV
     const pcm = new Float32Array(n);
     let o = 0;
     for (const f of frames) {
